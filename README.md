@@ -2,7 +2,7 @@
 
 > **Status: early / under active development; expect breaking changes.** Schemas, routes, and the UI can change between commits. Pin a commit if you depend on it.
 
-**STIM = Stuff That Interests Me.** Stimgraph pulls your X bookmarks into a private database on your own machine and turns them into something you can explore: a searchable table with topic chips, a 3D globe of the topics, people, and posts you save, research tools, and a read-only link your AI agents can query ("what have I saved about…?"). It is read-only against X, it runs on `127.0.0.1`, and your data never leaves your machine unless you press an optional Grok action.
+**STIM = Stuff That Interests Me.** Stimgraph pulls your X bookmarks into a private database on your own machine and turns them into something you can explore: a searchable table with topic chips, a 3D globe of the topics, people, and posts you save, research tools, and a read-only link your AI agents can query ("what have I saved about…?"). It reads from X and listens on `127.0.0.1`. Optional Grok research and Jev labeling send bookmark content to their respective providers.
 
 ![Stimgraph demo: the bookmark globe, inspector, and search](docs/screenshots/demo.gif)
 
@@ -12,35 +12,23 @@ Full silent walkthrough: [public/demo/stimgraph-silent.mp4](public/demo/stimgrap
 
 More docs: [docs/FEATURES.md](docs/FEATURES.md) (feature behavior), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (always-on Mac service), [docs/PRODUCT.md](docs/PRODUCT.md), [AGENTS.md](AGENTS.md) (rules for coding agents).
 
-## Prerequisites
+## Run Stimgraph on your own machine
 
-| Tool | Version | How to get it |
-| --- | --- | --- |
-| Node.js | **22.13+** for development (`.nvmrc` pins 22); **24.15+** for always-on mode | `nvm install && nvm use` |
-| pnpm | **10.x** (pinned via `packageManager` in `package.json`) | `corepack enable` |
-| git | any recent | your OS package manager |
-| X developer app | needed only to import *your* bookmarks | see [Connecting X](#connecting-x) |
-| xAI API key | optional (Grok features) | [console.x.ai](https://console.x.ai) |
+Install Git and Node.js 24 LTS with npm and Corepack. Open a terminal on macOS, Linux, or Windows with WSL and run:
 
-macOS, Linux, and Windows (WSL) work for development. Always-on mode is macOS-only.
-
-## Quickstart
-
-Copy-paste this. No credentials are needed to see the app: it starts with a built-in, clearly labeled **DEMO** collection.
-
-```bash
+```sh
 git clone https://github.com/sandbornm/stimgraph.git
 cd stimgraph
-nvm use                          # optional if you already run Node 22.13+
-corepack enable                  # provides the pinned pnpm
-pnpm run setup                   # checks prereqs, creates .env.local from .env.example
-pnpm install --frozen-lockfile
-pnpm dev                         # http://127.0.0.1:3001
+npm run self-host
 ```
 
-`pnpm run setup` (equivalently `node scripts/setup.mjs`) never overwrites an existing `.env.local` and never prints its contents. Dependency install scripts are disabled by `.npmrc`; that is intentional.
+Open **http://127.0.0.1:3001**. You can explore the globe and search the built-in DEMO collection without an account, API key, or cloud bill. The command installs the locked dependencies with install scripts disabled and starts a server on your machine. If the port is occupied, stop the other process using it and retry.
 
-To import your own bookmarks, fill in `X_CLIENT_ID` and `X_CLIENT_SECRET` in `.env.local`, restart `pnpm dev`, open the app, and press **Connect X**.
+Press **Ctrl+C** to stop. To start again, run `npm run self-host` in the same directory. The local database lives under `.wrangler/`. Keep that directory when updating your checkout.
+
+**Import your bookmarks.** Follow [Connecting X](#connecting-x) to register your callback, copy `.env.example` to `.env.local` if you have not already created it, and set your own X credentials. Restart Stimgraph and choose **Connect X**. X may charge for reads. Grok research and Jev labeling are optional and may incur separate charges.
+
+**Keep a Mac running privately.** Follow the [always-on Mac guide](docs/DEPLOYMENT.md) for persistent SQLite storage, automatic restart at login, and access from your own devices through Tailscale. Keep the application listener on loopback.
 
 ## Two ways to run it
 
