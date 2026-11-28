@@ -22,8 +22,9 @@ def get_pull(number):
 
 
 def pull_diff(base, head):
-    paths = ["*.ts", "*.tsx", "*.js", "*.mjs", "*.py", "*.sql", "*.yml", "*.yaml"]
-    paths += [":(exclude,glob)**/.env*", ":(exclude,glob)**/.env*/**"]
+    extensions = ("ts", "tsx", "js", "mjs", "py", "sql", "yml", "yaml")
+    paths = [f":(glob)**/*.{ext}" for ext in extensions]
+    paths += [":(exclude,glob)**/.env*", ":(exclude,glob)**/.env*/**", ":(exclude,glob)**/pnpm-lock.yaml"]
     args = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
             f"{base}...{head}", "--", *paths]
     with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
@@ -44,7 +45,8 @@ def review(diff):
         "generationConfig": {"maxOutputTokens": 8192, "thinkingConfig": {"thinkingLevel": "MEDIUM"}},
     }
     url = f"https://aiplatform.googleapis.com/v1beta1/projects/{PROJECT}/locations/global/publishers/google/models/{MODEL}:generateContent"
-    headers = {"Authorization": "Bearer " + os.environ["VERTEX_TOKEN"],
+    token = command("gcloud", "auth", "print-access-token", "--quiet").decode().strip()
+    headers = {"Authorization": "Bearer " + token,
                "Content-Type": "application/json", "x-goog-user-project": PROJECT}
     req = urllib.request.Request(url, json.dumps(payload).encode(), headers)
     with urllib.request.urlopen(req, timeout=150) as response:
