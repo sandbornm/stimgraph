@@ -1,0 +1,38 @@
+name: Gemini PR review
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open pull request number
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  review:
+    if: github.repository == 'sandbornm/stimgraph' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Authenticate to the Momnt Gemini project
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          project_id: gen-lang-client-0760592115
+          workload_identity_provider: projects/877307130997/locations/global/workloadIdentityPools/stimgraph-review/providers/github
+          create_credentials_file: false
+      - name: Review the diff and comment on its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERTEX_TOKEN: ${{ steps.auth.outputs.auth_token }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: python3 scripts/gemini-pr-review.py
