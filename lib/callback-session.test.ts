@@ -155,7 +155,7 @@ test('a callback write either lands before delete loads payloads or after delete
   assert.equal(stored, 'rejected');
   assert.deepEqual(log, ['load', 'revoke', 'delete', 'callback']);
   assert.deepEqual(afterRevoked, ['refresh-old']);
-  assert.deepEqual(newRevoked, ['refresh-new']);
+  assert.deepEqual(newRevoked, []);
   assert.deepEqual(occupied(after), []);
   assert.deepEqual(after.get('x_sessions'), []);
   assert.deepEqual(after.get('accounts'), []);
@@ -260,7 +260,7 @@ test('a sign-in started after the delete is stored normally', async () => {
   assert.deepEqual(rows, ['sealed-new']);
 });
 
-test('a deletion at the pending row time revokes the new grant and stores nothing', async () => {
+test('a deletion at the pending row time rejects the session before writing', async () => {
   const ownerId = 'callback-deleted-at-pending';
   const tomb = deletionDb();
   await tomb.recordOwnerDeleted(ownerId, 80);
@@ -287,10 +287,7 @@ test('a deletion at the pending row time revokes the new grant and stores nothin
     expireRow: async () => {
       throw new Error('expired');
     },
-    revoke: async (session) => {
-      assert.equal(session.refreshToken, 'refresh-eq');
-      return false;
-    },
+    revoke: async () => assert.fail('rejected grant belongs to callback settlement'),
   });
   assert.equal(outcome, 'rejected');
 });
@@ -340,7 +337,7 @@ test('an unconfigured delete blocks a sign-in that started earlier', async () =>
   });
   assert.equal(outcome, 'rejected');
   assert.deepEqual(rows, []);
-  assert.deepEqual(revoked, ['refresh-new']);
+  assert.deepEqual(revoked, []);
 });
 
 test('a previous row is removed only after X confirms revocation', async () => {

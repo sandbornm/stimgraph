@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { finishExchangedGrant } from './callback-grant.ts';
+import { finishExchangedGrant, settleUnstoredGrant } from './callback-grant.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -71,4 +71,22 @@ test('a grant obtained from X is stored, revoked, or recorded for retry after a 
   assert.match(getter, /finishExchangedGrant\(/);
   assert.match(getter, /recordPendingGrant\(/);
   assert.match(getter, /revokeXSession/);
+});
+
+test('a failed profile lookup preserves the existing session when X reuses its grant', async () => {
+  const live = { accessToken: 'previous-access', refreshToken: 'shared-refresh' };
+  const exchanged = { accessToken: 'new-access', refreshToken: 'shared-refresh' };
+  const cleanup: string[] = [];
+  const outcome = await finishExchangedGrant({
+    session: exchanged,
+    finish: async () => { throw new Error('profile lookup failed'); },
+    revoke: (session) => settleUnstoredGrant(session, {
+      loadLivePayloads: async () => ['existing-session'],
+      openPayload: async () => live,
+      revoke: async () => { cleanup.push('revoked'); return false; },
+    }),
+    recordPending: async () => { cleanup.push('queued'); },
+  });
+  assert.equal(outcome, 'failed');
+  assert.deepEqual(cleanup, []);
 });

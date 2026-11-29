@@ -1,4 +1,5 @@
-import { previousGrantReused, type CallbackToken } from './callback-session.ts';
+import { settleUnstoredGrant } from './callback-grant.ts';
+import type { CallbackToken } from './callback-session.ts';
 
 export async function revokeExpiredSessions<TSession>(input: {
   now: number;
@@ -40,13 +41,6 @@ export async function revokePendingGrants<TSession extends CallbackToken>(input:
   deleteRow: (id: string) => Promise<unknown>;
 }) {
   const rows = await input.loadPending();
-  if (!rows.length) return;
-  const liveGrants: TSession[] = [];
-  for (const payload of await input.loadLivePayloads()) {
-    const session = await input.openPayload(payload).catch(() => null);
-    if (!session) return;
-    liveGrants.push(session);
-  }
   for (const row of rows) {
     if (!row.payload) continue;
     let session: TSession | null = null;
@@ -56,16 +50,12 @@ export async function revokePendingGrants<TSession extends CallbackToken>(input:
       session = null;
     }
     if (!session) continue;
-    if (liveGrants.some((live) => previousGrantReused(session, live))) {
-      await input.deleteRow(row.id);
-      continue;
-    }
-    let revoked = false;
+    let settled = false;
     try {
-      revoked = await input.revoke(session);
+      settled = await settleUnstoredGrant(session, input);
     } catch {
-      revoked = false;
+      settled = false;
     }
-    if (revoked) await input.deleteRow(row.id);
+    if (settled) await input.deleteRow(row.id);
   }
 }

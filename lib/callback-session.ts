@@ -23,14 +23,7 @@ export async function storeCallbackSession(input: {
   expireRow: (id: string) => Promise<unknown>;
   revoke: (session: CallbackToken) => Promise<boolean>;
 }): Promise<'stored' | 'rejected'> {
-  if (await input.ownerDeletedSince(input.ownerId, input.pendingCreatedAt)) {
-    try {
-      await input.revoke(input.session);
-    } catch {
-      return 'rejected';
-    }
-    return 'rejected';
-  }
+  if (await input.ownerDeletedSince(input.ownerId, input.pendingCreatedAt)) return 'rejected';
   const previousRows = await input.loadRows(input.ownerId);
   const inserted = await input.insert(
     input.sessionId,

@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { deleteXSessionRecord, expireXSessionRecord, insertXSessionRecord, loadOwnerXSessionRows, ownerDeletedSince, recordPendingGrant, takeOauthPending, X_SESSION_TTL_MS } from '@/db/storage';
-import { finishExchangedGrant } from '@/lib/callback-grant';
+import { deleteXSessionRecord, expireXSessionRecord, insertXSessionRecord, loadLiveXSessionPayloads, loadOwnerXSessionRows, ownerDeletedSince, recordPendingGrant, takeOauthPending, X_SESSION_TTL_MS } from '@/db/storage';
+import { finishExchangedGrant, settleUnstoredGrant } from '@/lib/callback-grant';
 import { storeCallbackSession } from '@/lib/callback-session';
 import { withOauthGrantWork, withOwnerWork } from '@/lib/owner-work';
 import { readStateCookie, sessionCookieSecure } from '@/lib/session-cookie';
@@ -109,7 +109,11 @@ export async function GET(request: NextRequest) {
             revoke: revokeXSession,
           }));
         },
-        revoke: revokeXSession,
+        revoke: (session) => settleUnstoredGrant(session, {
+          loadLivePayloads: loadLiveXSessionPayloads,
+          openPayload: async (sealed) => (await openXSession(sealed))?.session ?? null,
+          revoke: revokeXSession,
+        }),
         recordPending: async (session) => {
           const payload = await sealXSession({
             accessToken: session.accessToken,
