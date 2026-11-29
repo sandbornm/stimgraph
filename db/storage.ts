@@ -1,6 +1,7 @@
 import { graphAuthorAffinities, graphAuthors, graphFollows } from './graph-authors';
 import { getD1 } from './index';
 import { ACTIVITY_SCHEMA } from './activity';
+import { visibleBookmarksSql, visibleBookmarkTopicsSql } from './agent-bookmark-queries';
 import { JEV_SCHEMA } from './jev-schema';
 import { withOwnerWork } from '@/lib/owner-work';
 import { parseCapsule, type GraphCapsule } from '@/lib/capsule';
@@ -848,14 +849,8 @@ export async function loadBookmarkTable(ownerId: string, limit = 2000): Promise<
   await ensureSchema();
   const d1 = getD1();
   const [bookmarkRows, topicRows, totals] = await d1.batch([
-    d1.prepare(`SELECT post_id, author_username, author_name, text, created_at
-      FROM bookmarks WHERE owner_id = ?
-      ORDER BY created_at DESC, synced_at DESC LIMIT ?`).bind(ownerId, limit),
-    d1.prepare(`SELECT bt.post_id, bt.topic_id, t.label
-      FROM bookmark_topics bt
-      JOIN topics t ON t.owner_id = bt.owner_id AND t.id = bt.topic_id
-      WHERE bt.owner_id = ?
-      ORDER BY bt.confidence DESC`).bind(ownerId),
+    d1.prepare(visibleBookmarksSql).bind(ownerId, limit),
+    d1.prepare(visibleBookmarkTopicsSql).bind(ownerId, ownerId, limit),
     d1.prepare('SELECT COUNT(*) AS n FROM bookmarks WHERE owner_id = ?').bind(ownerId),
   ]);
   return {
