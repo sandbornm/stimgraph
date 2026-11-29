@@ -7,6 +7,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "self-host": "corepack pnpm install --frozen-lockfile --ignore-scripts && corepack pnpm run dev",
     "setup": "node scripts/setup.mjs",
     "dev": "vinext dev",
     "build": "vinext build",

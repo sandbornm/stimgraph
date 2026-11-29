@@ -1,3 +1,4 @@
+import { graphAuthorAffinities, graphAuthors, graphFollows } from './graph-authors';
 import { getD1 } from './index';
 import { ACTIVITY_SCHEMA } from './activity';
 import { JEV_SCHEMA } from './jev-schema';
@@ -653,11 +654,7 @@ export async function loadGraph(ownerId: string, scope: 'overview' | 'wide' = 'o
     ? { authors: 140, topics: 80, connections: 1200, bookmarks: 240, bookmarkTopics: 1500, topicAffinities: 300, authorAffinities: 280, scouts: 80, follows: 140 }
     : { authors: 90, topics: 50, connections: 600, bookmarks: 160, bookmarkTopics: 800, topicAffinities: 180, authorAffinities: 160, scouts: 48, follows: 80 };
   const [authors, topics, connections, bookmarkRows, bookmarkTopics, topicAffinities, authorAffinities, totals, scoutRows, followRows] = await d1.batch([
-    d1.prepare(`SELECT author_id, author_username, author_name, author_profile_image_url,
-      COUNT(*) AS bookmark_count
-      FROM bookmarks WHERE owner_id = ?
-      GROUP BY author_id, author_username, author_name, author_profile_image_url
-      ORDER BY bookmark_count DESC LIMIT ?`).bind(ownerId, limits.authors),
+    d1.prepare(graphAuthors).bind(ownerId, limits.authors, ownerId),
     d1.prepare(`SELECT t.id, t.label, t.source, COUNT(bt.post_id) AS bookmark_count
       FROM topics t
       JOIN bookmark_topics bt ON bt.owner_id = t.owner_id AND bt.topic_id = t.id
@@ -695,25 +692,7 @@ export async function loadGraph(ownerId: string, scope: 'overview' | 'wide' = 'o
       HAVING COUNT(*) >= 1
       ORDER BY shared_bookmarks DESC
       LIMIT ?`).bind(ownerId, limits.topicAffinities),
-    d1.prepare(`WITH author_topics AS (
-        SELECT b.author_id, bt.topic_id
-        FROM bookmarks b
-        JOIN bookmark_topics bt ON bt.owner_id = b.owner_id AND bt.post_id = b.post_id
-        WHERE b.owner_id = ?
-        GROUP BY b.author_id, bt.topic_id
-      )
-      SELECT
-        first.author_id AS first_author_id,
-        second.author_id AS second_author_id,
-        COUNT(*) AS shared_topics
-      FROM author_topics first
-      JOIN author_topics second
-        ON second.topic_id = first.topic_id
-        AND second.author_id > first.author_id
-      GROUP BY first.author_id, second.author_id
-      HAVING COUNT(*) >= 1
-      ORDER BY shared_topics DESC
-      LIMIT ?`).bind(ownerId, limits.authorAffinities),
+    d1.prepare(graphAuthorAffinities).bind(ownerId, limits.authors, ownerId, limits.follows, ownerId, limits.authorAffinities),
     d1.prepare(`SELECT
         (SELECT COUNT(*) FROM bookmarks WHERE owner_id = ?) AS bookmark_count,
         (SELECT COUNT(DISTINCT author_id) FROM bookmarks WHERE owner_id = ?) AS author_count,
@@ -723,10 +702,7 @@ export async function loadGraph(ownerId: string, scope: 'overview' | 'wide' = 'o
     d1.prepare(`SELECT post_id, author_username, author_name, text, url, topic_id, topic_label, reason, confidence, scouted_at
       FROM scouts WHERE owner_id = ?
       ORDER BY scouted_at DESC LIMIT ?`).bind(ownerId, limits.scouts),
-    d1.prepare(`SELECT user_id, username, name, profile_image_url, description
-      FROM follows WHERE owner_id = ?
-      ORDER BY username COLLATE NOCASE
-      LIMIT ?`).bind(ownerId, limits.follows),
+    d1.prepare(graphFollows).bind(ownerId, limits.follows),
   ]);
 
   return {
