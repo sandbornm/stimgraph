@@ -3093,7 +3093,7 @@ export default function Home() {
               <p className="eyebrow">{connection.revocationPending ? 'X ACCESS' : mode === 'shared' ? 'SHARED MAP' : connection.connected ? 'X CONNECTED' : 'PERMISSIONS'}</p>
               <h2>{connection.revocationPending ? 'X did not confirm revoking access.' : mode === 'shared' ? (shareName ?? 'A shared map.') : connection.connected ? `Ready, @${connection.profile?.username}.` : 'Connect X to map your bookmarks.'}</h2>
               <p>{connection.revocationPending
-                ? 'Stimgraph will keep trying. You can also revoke Stimgraph in your X settings (Security and account access > Apps and sessions).'
+                ? `${connection.backgroundPolling ? 'Stimgraph will keep trying.' : 'Use Retry to try again.'} You can also revoke Stimgraph in your X settings (Security and account access > Apps and sessions).`
                 : mode === 'shared'
                 ? 'People and topics only. Bookmark text is not in this link. Combine with the demo, or connect X and it will lay onto your map when you come back.'
                 : connection.connected

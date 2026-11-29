@@ -288,6 +288,13 @@ export async function loadPendingGrants(): Promise<{ id: string; payload: string
   return rows.results;
 }
 
+export async function loadLiveXSessionPayloads(): Promise<string[]> {
+  await ensureSchema();
+  const rows = await getD1().prepare('SELECT payload FROM x_sessions WHERE expires_at > ? AND payload != ?')
+    .bind(Date.now(), '').all<{ payload: string }>();
+  return rows.results.map(({ payload }) => payload);
+}
+
 export async function deletePendingGrant(id: string) {
   await ensureSchema();
   await getD1().prepare('DELETE FROM pending_grants WHERE id = ?').bind(id).run();

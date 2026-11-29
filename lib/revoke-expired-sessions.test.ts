@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { withOwnerWork } from './owner-work.ts';
-import { revokeExpiredSessions } from './revoke-expired-sessions.ts';
+import { finishExchangedGrant } from './callback-grant.ts';
+import { withOauthGrantWork, withOwnerWork } from './owner-work.ts';
+import { revokeExpiredSessions, revokePendingGrants } from './revoke-expired-sessions.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -96,4 +97,34 @@ test('cleanup skips a session replaced by a reconnect while waiting for the owne
     revoke: async () => assert.fail('revoked a grant after reconnect'),
     deleteRow: async () => assert.fail('deleted a replaced session'),
   });
+});
+
+test('pending cleanup drops a failed callback grant that a reconnect is now using', async () => {
+  const pending = new Map<string, string>([['orphan', 'orphan-access']]);
+  const grant = { accessToken: 'old-access', refreshToken: 'reused-refresh' };
+  const failed = await finishExchangedGrant({
+    session: grant,
+    finish: async () => { throw new Error('profile lookup failed'); },
+    revoke: async () => false,
+    recordPending: async ({ accessToken }) => { pending.set('reconnected', accessToken); },
+  });
+  assert.equal(failed, 'failed');
+  const { promise: saved, resolve: finishReconnect } = Promise.withResolvers<void>();
+  const livePayloads: string[] = [];
+  const reconnect = withOauthGrantWork(async () => {
+    await saved;
+    livePayloads.push('new-access');
+  });
+  const revoked: string[] = [];
+  const cleanup = withOauthGrantWork(() => revokePendingGrants({
+    loadPending: async () => [...pending].map(([id, payload]) => ({ id, payload })),
+    loadLivePayloads: async () => livePayloads,
+    openPayload: async (accessToken) => ({ accessToken, refreshToken: accessToken === 'orphan-access' ? 'orphan-refresh' : 'reused-refresh' }),
+    revoke: async ({ accessToken }) => { revoked.push(accessToken); return true; },
+    deleteRow: async (id) => pending.delete(id),
+  }));
+  finishReconnect();
+  await Promise.all([reconnect, cleanup]);
+  assert.deepEqual(revoked, ['orphan-access']);
+  assert.equal(pending.size, 0);
 });

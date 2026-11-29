@@ -5,6 +5,7 @@ import {
   deleteXSessionRecord,
   ensureSchema,
   loadExpiredXSessionRows,
+  loadLiveXSessionPayloads,
   loadPendingGrants,
   loadXSessionPayloadState,
   POLL_LIVE_SESSIONS_SQL,
@@ -19,7 +20,7 @@ import { XRequestError } from './x-errors';
 import { revokeXSession } from './x-api';
 import { openXSession } from './x-session';
 import { BACKFILL_LIMIT, BACKFILL_PAGE_SIZE, POLL_INTERVAL_MS, POLL_LEASE_MS, nextPageStep, pollDelay } from './background-policy';
-import { withOwnerWork } from './owner-work';
+import { withOauthGrantWork, withOwnerWork } from './owner-work';
 
 export async function pollConnectedAccounts() {
   if (getRuntimeValue('STIMGRAPH_BACKGROUND_POLL') !== 'true') return;
@@ -39,12 +40,13 @@ export async function pollConnectedAccounts() {
     revoke: revokeXSession,
     deleteRow: deleteXSessionRecord,
   });
-  await revokePendingGrants({
+  await withOauthGrantWork(() => revokePendingGrants({
     loadPending: loadPendingGrants,
+    loadLivePayloads: loadLiveXSessionPayloads,
     openPayload,
     revoke: revokeXSession,
     deleteRow: deletePendingGrant,
-  });
+  }));
   const sessions = await d1.prepare(POLL_LIVE_SESSIONS_SQL).bind(now)
     .all<{ id: string; owner_id: string }>();
   for (const stored of sessions.results) {

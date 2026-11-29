@@ -48,6 +48,6 @@ test('revocation stays pending only while an expired presented row still has a p
   assert.match(page, /connection\.revocationPending \? \(/);
   assert.match(page, />Retry</);
   assert.match(page, /X did not confirm revoking access/);
-  assert.match(page, /Stimgraph will keep trying/);
+  assert.match(page, /connection\.backgroundPolling \? 'Stimgraph will keep trying\.' : 'Use Retry to try again\.'/);
   assert.match(page, /Security and account access > Apps and sessions/);
 });

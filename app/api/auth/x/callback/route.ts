@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { deleteXSessionRecord, expireXSessionRecord, insertXSessionRecord, loadOwnerXSessionRows, ownerDeletedSince, recordPendingGrant, takeOauthPending, X_SESSION_TTL_MS } from '@/db/storage';
 import { finishExchangedGrant } from '@/lib/callback-grant';
 import { storeCallbackSession } from '@/lib/callback-session';
-import { withOwnerWork } from '@/lib/owner-work';
+import { withOauthGrantWork, withOwnerWork } from '@/lib/owner-work';
 import { readStateCookie, sessionCookieSecure } from '@/lib/session-cookie';
 import { clearOauthStateCookie, withRenewedSession } from '@/lib/x-auth-server';
 import { requestOrigin } from '@/lib/request-origin';
@@ -71,58 +71,60 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const redirectUri = requireRuntimeValue('X_REDIRECT_URI');
-    const token = await exchangeAuthorizationCode({ code, verifier: pending.verifier, redirectUri });
-    let sessionId = '';
-    const outcome = await finishExchangedGrant({
-      session: {
-        accessToken: token.access_token,
-        refreshToken: token.refresh_token,
-      },
-      finish: async () => {
-        const profile = await fetchXProfile(token.access_token);
-        sessionId = randomBase64Url();
-        const payload = await sealXSession({
+    return await withOauthGrantWork(async () => {
+      const redirectUri = requireRuntimeValue('X_REDIRECT_URI');
+      const token = await exchangeAuthorizationCode({ code, verifier: pending.verifier, redirectUri });
+      let sessionId = '';
+      const outcome = await finishExchangedGrant({
+        session: {
           accessToken: token.access_token,
           refreshToken: token.refresh_token,
-          expiresAt: Date.now() + token.expires_in * 1000,
-          profile,
-        });
-        const expiresAt = Date.now() + X_SESSION_TTL_MS;
-        return withOwnerWork(profile.id, () => storeCallbackSession({
-          ownerId: profile.id,
-          pendingCreatedAt: pending.createdAt,
-          session: {
+        },
+        finish: async () => {
+          const profile = await fetchXProfile(token.access_token);
+          sessionId = randomBase64Url();
+          const payload = await sealXSession({
             accessToken: token.access_token,
             refreshToken: token.refresh_token,
-          },
-          sessionId,
-          payload,
-          expiresAt,
-          ownerDeletedSince,
-          loadRows: loadOwnerXSessionRows,
-          openPayload: async (sealed) => (await openXSession(sealed))?.session ?? null,
-          insert: insertXSessionRecord,
-          deleteRow: deleteXSessionRecord,
-          expireRow: expireXSessionRecord,
-          revoke: revokeXSession,
-        }));
-      },
-      revoke: revokeXSession,
-      recordPending: async (session) => {
-        const payload = await sealXSession({
-          accessToken: session.accessToken,
-          refreshToken: session.refreshToken,
-          expiresAt: Date.now() + token.expires_in * 1000,
-          profile: { id: 'pending', username: '', name: '' },
-        });
-        await recordPendingGrant(payload);
-      },
+            expiresAt: Date.now() + token.expires_in * 1000,
+            profile,
+          });
+          const expiresAt = Date.now() + X_SESSION_TTL_MS;
+          return withOwnerWork(profile.id, () => storeCallbackSession({
+            ownerId: profile.id,
+            pendingCreatedAt: pending.createdAt,
+            session: {
+              accessToken: token.access_token,
+              refreshToken: token.refresh_token,
+            },
+            sessionId,
+            payload,
+            expiresAt,
+            ownerDeletedSince,
+            loadRows: loadOwnerXSessionRows,
+            openPayload: async (sealed) => (await openXSession(sealed))?.session ?? null,
+            insert: insertXSessionRecord,
+            deleteRow: deleteXSessionRecord,
+            expireRow: expireXSessionRecord,
+            revoke: revokeXSession,
+          }));
+        },
+        revoke: revokeXSession,
+        recordPending: async (session) => {
+          const payload = await sealXSession({
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken,
+            expiresAt: Date.now() + token.expires_in * 1000,
+            profile: { id: 'pending', username: '', name: '' },
+          });
+          await recordPendingGrant(payload);
+        },
+      });
+      if (outcome === 'stored' && sessionId) {
+        return connectedPage(request, sessionId, returnPath);
+      }
+      return clearOauthStateCookie(NextResponse.redirect(homeRedirect(request, 'failed', returnPath)), request);
     });
-    if (outcome === 'stored' && sessionId) {
-      return connectedPage(request, sessionId, returnPath);
-    }
-    return clearOauthStateCookie(NextResponse.redirect(homeRedirect(request, 'failed', returnPath)), request);
   } catch {
     return clearOauthStateCookie(NextResponse.redirect(homeRedirect(request, 'failed', returnPath)), request);
   }
