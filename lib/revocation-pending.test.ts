@@ -43,7 +43,7 @@ test('revocation stays pending only while an expired presented row still has a p
   assert.equal(status.includes('stim_x_session'), false);
   const page = readFileSync(join(root, 'app/page.tsx'), 'utf8');
   const disconnect = page.slice(page.indexOf('const disconnect = async'), page.indexOf('const deleteAccount = async'));
-  assert.match(disconnect, /payload\?\.revoked === false/);
+  assert.match(disconnect, /payload\?\.revocationPending === true/);
   assert.match(disconnect, /revocationPending: true/);
   assert.match(page, /connection\.revocationPending \? \(/);
   assert.match(page, />Retry</);

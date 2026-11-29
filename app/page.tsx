@@ -2660,8 +2660,8 @@ export default function Home() {
 
   const disconnect = async () => {
     const response = await fetch('/api/auth/x/disconnect', { method: 'POST' });
-    const payload = await response.json().catch(() => null) as { revoked?: boolean } | null;
-    if (response.ok && payload?.revoked === false) {
+    const payload = await response.json().catch(() => null) as { revocationPending?: boolean } | null;
+    if (response.ok && payload?.revocationPending === true) {
       setConnection((current) => ({ ...current, connected: false, revocationPending: true }));
       setSelectedId(null);
       setView('explore');
@@ -2669,7 +2669,7 @@ export default function Home() {
       return;
     }
     if (!response.ok) return;
-    setConnection({ connected: false });
+    setConnection((current) => ({ connected: false, configured: current.configured }));
     setGraphNodes(demoNodes);
     setGraphEdges(demoEdges);
     setTotals({

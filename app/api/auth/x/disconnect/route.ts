@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
     deleteRow: deleteXSessionRecord,
     expireRow: expireXSessionRecord,
   });
-  const response = NextResponse.json({ disconnected: true, revoked });
+  const response = NextResponse.json({ disconnected: true, revoked, revocationPending: !clearCookie });
   if (!clearCookie) return response;
   return clearSessionCookie(response, request);
 }

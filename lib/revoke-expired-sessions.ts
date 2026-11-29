@@ -1,6 +1,7 @@
 export async function revokeExpiredSessions<TSession>(input: {
   now: number;
-  loadExpired: (now: number) => Promise<{ id: string; ownerId: string; payload: string }[]>;
+  loadExpired: (now: number) => Promise<{ id: string; ownerId: string }[]>;
+  loadRow: (id: string) => Promise<{ payload: string; expiresAt: number } | null>;
   withLock: <T>(ownerId: string, action: () => Promise<T>) => Promise<T>;
   openPayload: (payload: string) => Promise<TSession | null>;
   revoke: (session: TSession) => Promise<boolean>;
@@ -8,11 +9,12 @@ export async function revokeExpiredSessions<TSession>(input: {
 }) {
   const rows = await input.loadExpired(input.now);
   for (const row of rows) {
-    if (!row.payload) continue;
     await input.withLock(row.ownerId, async () => {
+      const current = await input.loadRow(row.id);
+      if (!current?.payload || current.expiresAt > input.now) return;
       let session: TSession | null = null;
       try {
-        session = await input.openPayload(row.payload);
+        session = await input.openPayload(current.payload);
       } catch {
         session = null;
       }

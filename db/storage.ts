@@ -376,12 +376,12 @@ export async function ownerHasSession(ownerId: string): Promise<boolean> {
   return Boolean(row);
 }
 
-export async function loadExpiredXSessionRows(now: number): Promise<{ id: string; ownerId: string; payload: string }[]> {
+export async function loadExpiredXSessionRows(now: number): Promise<{ id: string; ownerId: string }[]> {
   await ensureSchema();
   const rows = await getD1().prepare(
-    `SELECT id, owner_id, payload FROM x_sessions WHERE expires_at <= ? AND payload != ''`,
-  ).bind(now).all<{ id: string; owner_id: string; payload: string }>();
-  return rows.results.map((row) => ({ id: row.id, ownerId: row.owner_id, payload: row.payload }));
+    `SELECT id, owner_id FROM x_sessions WHERE expires_at <= ? AND payload != ''`,
+  ).bind(now).all<{ id: string; owner_id: string }>();
+  return rows.results.map((row) => ({ id: row.id, ownerId: row.owner_id }));
 }
 
 function ownerDeletionDb(): OwnerDeletionDb {

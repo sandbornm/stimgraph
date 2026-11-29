@@ -210,7 +210,7 @@ test('disconnect revokes the presented row under the owner lock, including an ex
   assert.match(route, /expireXSessionRecord/);
   assert.match(route, /revokeXSession/);
   assert.match(route, /withOwnerWork/);
-  assert.match(route, /\{ disconnected: true, revoked \}/);
+  assert.match(route, /\{ disconnected: true, revoked, revocationPending: !clearCookie \}/);
   assert.match(route, /const \{ revoked, clearCookie \} = await disconnectPresentedSession\(/);
   assert.match(route, /if \(!clearCookie\) return response;/);
   assert.match(route, /return clearSessionCookie\(response, request\);/);

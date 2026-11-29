@@ -48,7 +48,8 @@ test('import polling only selects unexpired rows, and revoke-expired deletes onl
     now: 10,
     loadExpired: async (now) => rows
       .filter((row) => row.expiresAt <= now && row.payload !== '')
-      .map((row) => ({ id: row.id, ownerId: row.ownerId, payload: row.payload })),
+      .map((row) => ({ id: row.id, ownerId: row.ownerId })),
+    loadRow: async (id) => rows.find((row) => row.id === id) ?? null,
     withLock: withOwnerWork,
     openPayload: async (payload) => {
       if (payload === 'sealed-closed') throw new Error('sealed');
@@ -79,4 +80,20 @@ test('import polling only selects unexpired rows, and revoke-expired deletes onl
     { id: 'empty', payload: '', expiresAt: 0 },
     { id: 'live', payload: 'sealed-live', expiresAt: 50 },
   ]);
+});
+
+test('cleanup skips a session replaced by a reconnect while waiting for the owner lock', async () => {
+  let row: { payload: string; expiresAt: number } | null = { payload: 'old-grant', expiresAt: 0 };
+  await revokeExpiredSessions({
+    now: 10,
+    loadExpired: async () => [{ id: 'expired', ownerId: 'owner-a' }],
+    loadRow: async () => row,
+    withLock: async (ownerId, action) => withOwnerWork(ownerId, async () => {
+      row = null;
+      return action();
+    }),
+    openPayload: async () => assert.fail('reconnect removed the expired row'),
+    revoke: async () => assert.fail('revoked a grant after reconnect'),
+    deleteRow: async () => assert.fail('deleted a replaced session'),
+  });
 });

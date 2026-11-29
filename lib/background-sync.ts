@@ -6,6 +6,7 @@ import {
   ensureSchema,
   loadExpiredXSessionRows,
   loadPendingGrants,
+  loadXSessionPayloadState,
   POLL_LIVE_SESSIONS_SQL,
   storeBookmarks,
 } from '@/db/storage';
@@ -32,6 +33,7 @@ export async function pollConnectedAccounts() {
   await revokeExpiredSessions({
     now,
     loadExpired: loadExpiredXSessionRows,
+    loadRow: loadXSessionPayloadState,
     withLock: withOwnerWork,
     openPayload,
     revoke: revokeXSession,
