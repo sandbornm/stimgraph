@@ -7,3 +7,7 @@ export async function withOwnerWork<T>(ownerId: string, action: () => Promise<T>
   work.set(ownerId, next);
   try { return await next; } finally { if (work.get(ownerId) === next) work.delete(ownerId); }
 }
+
+export function withOauthGrantWork<T>(action: () => Promise<T>): Promise<T> {
+  return withOwnerWork('oauth-grants', action);
+}
