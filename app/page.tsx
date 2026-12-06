@@ -16,6 +16,10 @@ import {
 } from '@/lib/graph-model';
 import { readNdjson } from '@/lib/read-ndjson';
 import { BookmarkTable } from './bookmark-table';
+import { PixelIcon } from './pixel-art';
+const TopicAtlas = lazy(() => import('./topic-atlas').then((m) => ({ default: m.TopicAtlas })));
+const CreatorRadar = lazy(() => import('./creator-radar').then((m) => ({ default: m.CreatorRadar })));
+const ConceptMapStudio = lazy(() => import('./concept-map-studio').then((m) => ({ default: m.ConceptMapStudio })));
 const ExploreGraph = lazy(() => import('./explore-graph').then((m) => ({ default: m.ExploreGraph })));
 const TrajectoryWorkbench = lazy(() => import('./trajectory-workbench').then((m) => ({ default: m.TrajectoryWorkbench })));
 import { buildExploreIndex, connectionReason, exploreConnections, pruneExploreTrail, visitExploreTrail, type ExploreOrientation, type ExploreTrail } from '@/lib/explore-model';
@@ -1445,7 +1449,7 @@ type GraphResponse = {
   scope?: 'overview' | 'wide';
 };
 
-type ViewMode = 'table' | 'explore' | 'map' | 'people' | 'threads' | 'bookmarks' | 'scout' | 'neighborhood' | 'blend' | 'feeds';
+type ViewMode = 'table' | 'atlas' | 'voices' | 'concepts' | 'explore' | 'map' | 'people' | 'threads' | 'bookmarks' | 'scout' | 'neighborhood' | 'blend' | 'feeds';
 
 type TraceKind = 'boot' | 'sync' | 'map' | 'live' | 'enrich' | 'scout' | 'rss' | 'note';
 
@@ -1503,6 +1507,9 @@ export default function Home() {
   const [incomingShare, setIncomingShare] = useState<GraphCapsule | null>(null);
   const [sharePath, setSharePath] = useState('');
   const [view, setView] = useState<ViewMode>('table');
+  const [atlasTopicId, setAtlasTopicId] = useState<string | null>(null);
+  const [voicesHandle, setVoicesHandle] = useState<string | null>(null);
+  const [conceptMode, setConceptMode] = useState<'extract' | 'bridge'>('extract');
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
   const [syncMessage, setSyncMessage] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -1634,7 +1641,8 @@ export default function Home() {
   const relatedIdeas = selectedConnections.filter(({ neighbor }) => neighbor.kind !== 'source').slice(0, 5);
   const previousConnection = selectedConnections.find(({ neighbor }) => neighbor.id === activeExploreTrail.steps[activeExploreTrail.cursor - 1]);
   const globeBusy = activity?.kind === 'sync' || activity?.kind === 'scout' || activity?.kind === 'enrich' || activity?.kind === 'rss';
-  const showInspector = view === 'explore' || view === 'table'
+  const isAtlasSurface = view === 'table' || view === 'atlas' || view === 'voices' || view === 'concepts' || view === 'explore';
+  const showInspector = isAtlasSurface
     ? permissionsOpen || (Boolean(selected) && exploreDetailsOpen)
     : Boolean(selected) || view !== 'map' || permissionsOpen;
   useEffect(() => {
@@ -2489,11 +2497,11 @@ export default function Home() {
       if (hit.id === 'cmd:guide') runGuide(1);
       else if (hit.id === 'cmd:explore') enterView('explore');
       else if (hit.id === 'cmd:keys') setHelpOpen(true);
-      else if (hit.id === 'cmd:map') enterView('map');
-      else if (hit.id === 'cmd:people') enterView('people');
-      else if (hit.id === 'cmd:threads') enterView('threads');
-      else if (hit.id === 'cmd:bookmarks') enterView('bookmarks');
-      else if (hit.id === 'cmd:scout') enterView('scout');
+      else if (hit.id === 'cmd:map') enterView('concepts');
+      else if (hit.id === 'cmd:people') enterView('voices');
+      else if (hit.id === 'cmd:threads') enterView('atlas');
+      else if (hit.id === 'cmd:bookmarks') enterView('table');
+      else if (hit.id === 'cmd:scout') enterView('voices');
       else if (hit.id === 'cmd:neighborhood') seedNeighborhood();
       else if (hit.id === 'cmd:combine') {
         if (seedGraph) enterView('blend');
@@ -2512,9 +2520,19 @@ export default function Home() {
       else if (hit.id === 'cmd:sync') void syncBookmarks();
       return;
     }
+    if (hit.kind === 'topic') {
+      openTopicAtlas(hit.id);
+      return;
+    }
+    if (hit.kind === 'person') {
+      const handle = hit.label.match(/@[a-z0-9_]+/i)?.[0];
+      if (handle) {
+        openCreatorLens(handle);
+        return;
+      }
+    }
     if (view === 'explore') setView('explore');
     else if (hit.kind === 'person') setView('people');
-    else if (hit.kind === 'topic') setView('threads');
     else if (hit.kind === 'source') setView('bookmarks');
     else if (hit.kind === 'scout') setView('scout');
     focusNode(hit.id);
@@ -2562,15 +2580,16 @@ export default function Home() {
     setSelectedId(graphNodes[0]?.id ?? null);
   };
 
-  const makeShareCapsule = (): GraphCapsule | null => {
+  const makeShareCapsule = (preferredRootId?: string): GraphCapsule | null => {
     const nonBookmarkNodes = graphNodes.filter((node) => node.kind !== 'source' && node.kind !== 'scout' && !isSelf(node));
     const nonBookmarkIds = new Set(nonBookmarkNodes.map((node) => node.id));
-    let rootId = selectedId && nonBookmarkIds.has(selectedId) ? selectedId : null;
-    if (!rootId && selectedId) {
+    const candidateRootId = preferredRootId ?? selectedId;
+    let rootId = candidateRootId && nonBookmarkIds.has(candidateRootId) ? candidateRootId : null;
+    if (!rootId && candidateRootId) {
       const neighborEdge = graphEdges.find((edge) =>
-        (edge.from === selectedId && nonBookmarkIds.has(edge.to)) ||
-        (edge.to === selectedId && nonBookmarkIds.has(edge.from)));
-      rootId = neighborEdge ? (neighborEdge.from === selectedId ? neighborEdge.to : neighborEdge.from) : null;
+        (edge.from === candidateRootId && nonBookmarkIds.has(edge.to)) ||
+        (edge.to === candidateRootId && nonBookmarkIds.has(edge.from)));
+      rootId = neighborEdge ? (neighborEdge.from === candidateRootId ? neighborEdge.to : neighborEdge.from) : null;
     }
     rootId ??= nonBookmarkNodes[0]?.id ?? null;
     if (!rootId) return null;
@@ -2604,14 +2623,15 @@ export default function Home() {
     };
   };
 
-  const exportNeighborhood = () => {
-    const capsule = makeShareCapsule();
+  const exportNeighborhood = (preferredRootId?: string) => {
+    const capsule = makeShareCapsule(preferredRootId);
     if (!capsule) return;
     const blob = new Blob([JSON.stringify(capsule, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `stimgraph-${slug(selected?.label ?? 'neighborhood')}.stimgraph`;
+    const labelNode = preferredRootId ? graphNodes.find((node) => node.id === preferredRootId) : selected;
+    link.download = `stimgraph-${slug(labelNode?.label ?? 'neighborhood')}.stimgraph`;
     link.click();
     URL.revokeObjectURL(url);
     setCapsuleMessage(`Exported ${capsule.nodes.length} people and topics. Bookmark text stayed out.`);
@@ -2759,20 +2779,42 @@ export default function Home() {
     }
   };
 
+  const openTopicAtlas = useCallback((topicId: string) => {
+    setAtlasTopicId(topicId);
+    setPermissionsOpen(false);
+    setTuningOpen(false);
+    setView('atlas');
+  }, []);
+
+  const openCreatorLens = useCallback((handle: string) => {
+    setVoicesHandle(handle);
+    setPermissionsOpen(false);
+    setTuningOpen(false);
+    setView('voices');
+  }, []);
+
+  const openConceptMap = useCallback((topicId: string, initialMode: 'extract' | 'bridge' = 'extract') => {
+    setAtlasTopicId(topicId);
+    setConceptMode(initialMode);
+    setPermissionsOpen(false);
+    setTuningOpen(false);
+    setView('concepts');
+  }, []);
+
   return (
     <main className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
-          <span className="brand-mark" aria-hidden="true">/</span>
+          <span className="brand-mark" aria-hidden="true"><PixelIcon name="brand" size={14} /></span>
           <div>
             <p className="brand">STIMGRAPH</p>
-            <p className="brand-expansion">Stuff That Interests Me</p>
+            <p className="brand-expansion">Personal Research Atlas</p>
           </div>
         </div>
 
         <button className="search-box" type="button" onClick={() => { setPaletteIndex(0); setPaletteOpen(true); setHelpOpen(false); }} aria-label="Search topics, people, and posts">
-          <span aria-hidden="true">⌕</span>
-          <span className={query ? 'search-value' : 'search-placeholder'}>{query || 'Search · @ # ~ :'}</span>
+          <span aria-hidden="true"><PixelIcon name="search" size={14} /></span>
+          <span className={query ? 'search-value' : 'search-placeholder'}>{query || 'Jump to topic, @creator, post, or :command'}</span>
           <kbd>⌘K</kbd>
         </button>
 
@@ -2780,7 +2822,7 @@ export default function Home() {
           <span className={`demo-pill ${mode === 'live' ? 'live' : ''}`}>
             <i /> {mode === 'live'
               ? `${totals.bookmark_count} saved${liveInserted ? ` · +${liveInserted}` : ''}`
-              : mode === 'shared' ? (shareName ?? 'Shared') : 'Demo'}
+              : mode === 'shared' ? (shareName ?? 'Shared') : 'Demo Atlas'}
           </span>
           <button
             className="theme-toggle"
@@ -2788,7 +2830,7 @@ export default function Home() {
             onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
-            {theme === 'dark' ? 'Light' : 'Dark'}
+            {theme === 'dark' ? 'Paper' : 'Ink'}
           </button>
           {connection.connected ? (
             <button className="connect-button sync-button" type="button" onClick={syncBookmarks} disabled={syncState === 'syncing'}>
@@ -2796,6 +2838,8 @@ export default function Home() {
                 ? (activity?.kind === 'sync' && activity.current != null ? `${activity.current}/${activity.total}` : 'Syncing…')
                 : `Sync @${connection.profile?.username ?? 'X'}`}
             </button>
+          ) : connection.demoOnly ? (
+            <a className="connect-button" href="https://github.com/sandbornm/stimgraph#quick-start-self-host-locally" target="_blank" rel="noreferrer">Self-host ↗</a>
           ) : (
             <button className="connect-button sync-button" type="button" onClick={() => void connectX()} disabled={connecting}>{connecting ? 'Checking X…' : 'Connect X'}</button>
           )}
@@ -2803,50 +2847,50 @@ export default function Home() {
       </header>
 
       <section className="workspace">
-        <aside className="left-rail" aria-label="Graph navigation">
+        <aside className="left-rail" aria-label="Atlas navigation">
           <nav>
-            <button className={`rail-item ${view === 'table' ? 'active' : ''}`} type="button" onClick={() => enterView('table')}><span>☰</span>Bookmarks</button>
-            <button className={`rail-item ${view === 'explore' ? 'active' : ''}`} type="button" onClick={() => enterView('explore')}><span>✧</span>Explore</button>
-            <button className={`rail-item ${view === 'map' && !tuningOpen ? 'active' : ''}`} type="button" onClick={() => enterView('map')}><span>◎</span>Globe</button>
-            <button className={`rail-item ${view === 'people' ? 'active' : ''}`} type="button" onClick={() => enterView('people')}><span>◎</span>People</button>
-            <button className={`rail-item ${view === 'threads' ? 'active' : ''}`} type="button" onClick={() => enterView('threads')}><span>↝</span>Topics</button>
+            <button className={`rail-item ${view === 'table' ? 'active' : ''}`} type="button" onClick={() => enterView('table')}><span><PixelIcon name="desk" size={14} /></span>Desk</button>
+            <button className={`rail-item ${view === 'atlas' ? 'active' : ''}`} type="button" onClick={() => enterView('atlas')}><span><PixelIcon name="topics" size={14} /></span>Topics</button>
+            <button className={`rail-item ${view === 'voices' ? 'active' : ''}`} type="button" onClick={() => enterView('voices')}><span><PixelIcon name="voices" size={14} /></span>Voices</button>
+            <button className={`rail-item ${view === 'concepts' ? 'active' : ''}`} type="button" onClick={() => { setConceptMode('extract'); enterView('concepts'); }}><span><PixelIcon name="maps" size={14} /></span>Maps</button>
+            <div className="rail-divider" aria-hidden="true" />
+            <button className={`rail-item ${view === 'explore' ? 'active' : ''}`} type="button" onClick={() => enterView('explore')}><span><PixelIcon name="spark" size={14} /></span>Research</button>
+            <button className={`rail-item ${view === 'map' && !tuningOpen ? 'active' : ''}`} type="button" onClick={() => enterView('map')}><span><PixelIcon name="globe" size={14} /></span>3D Globe</button>
             <details className="rail-more">
             <summary className="rail-item"><span>⋯</span>More</summary>
-            <button className={`rail-item ${view === 'bookmarks' ? 'active' : ''}`} type="button" onClick={() => enterView('bookmarks')}><span>✦</span>Saved posts</button>
-            <button className={`rail-item ${view === 'scout' ? 'active' : ''}`} type="button" onClick={() => enterView('scout')}><span>⬡</span>Scout</button>
-            <button className={`rail-item ${view === 'feeds' ? 'active' : ''}`} type="button" onClick={() => enterView('feeds')}><span>⇉</span>Feeds</button>
-            <button className={`rail-item ${view === 'neighborhood' ? 'active' : ''}`} type="button" onClick={seedNeighborhood}><span>⊙</span>Neighborhood</button>
+            <button className={`rail-item ${view === 'scout' ? 'active' : ''}`} type="button" onClick={() => enterView('scout')}><span><PixelIcon name="scout" size={14} /></span>Scout</button>
             <button className={`rail-item ${view === 'blend' ? 'active' : ''}`} type="button" onClick={() => seedGraph ? enterView('blend') : loadDemoCombination()}><span>⌁</span>Combine</button>
-            <button className={`rail-item ${tuningOpen ? 'active' : ''}`} type="button" onClick={() => { setTuningOpen((open) => !open); flyTo(graphNodes.map((node) => node.id)); }}><span>◌</span>Tune</button>
+            <button className={`rail-item ${view === 'neighborhood' ? 'active' : ''}`} type="button" onClick={seedNeighborhood}><span>⊙</span>Neighborhood</button>
+            {!connection.demoOnly ? <button className={`rail-item ${view === 'feeds' ? 'active' : ''}`} type="button" onClick={() => enterView('feeds')}><span>⇉</span>Feeds</button> : null}
+            <button className={`rail-item ${tuningOpen ? 'active' : ''}`} type="button" onClick={() => { const nextOpen = view === 'map' ? !tuningOpen : true; enterView('map'); setTuningOpen(nextOpen); flyTo(graphNodes.map((node) => node.id)); }}><span>◌</span>Tune</button>
             <button className={`rail-item ${guideIndex >= 0 ? 'active' : ''}`} type="button" onClick={() => runGuide(1)}><span>◐</span>Guide</button>
             <button className="rail-item" type="button" onClick={() => { setGuideIndex(-1); rediscover(); }}><span>◷</span>Rediscover</button>
             </details>
           </nav>
 
           <div className="rail-summary">
-            <p className="eyebrow">{fieldScope === 'wide' ? 'WIDE MAP' : 'ON THE MAP'}</p>
+            <p className="eyebrow">{fieldScope === 'wide' ? 'WIDE ATLAS' : 'IN THIS ATLAS'}</p>
             <dl>
               <div><dt>Topics</dt><dd>{topicCount}</dd></div>
-              <div><dt>People</dt><dd>{peopleCount}</dd></div>
-              <div><dt>Following</dt><dd>{totals.following_count ?? graphNodes.filter((node) => node.followed).length}</dd></div>
+              <div><dt>Creators</dt><dd>{peopleCount}</dd></div>
               <div><dt>Bookmarks</dt><dd>{sourceCount}</dd></div>
               <div><dt>Scouted</dt><dd>{scoutCount}</dd></div>
             </dl>
           </div>
 
-          <button className={`permissions-link ${permissionsOpen && !selectedId && view === 'map' ? 'active' : ''}`} type="button" onClick={() => { setSelectedId(null); setPermissionsOpen((open) => !open); }}>
-            <span>◇</span>
-            <span><b>Read-only</b><small>Permissions and sharing</small></span>
+          <button className={`permissions-link ${permissionsOpen && !selectedId ? 'active' : ''}`} type="button" onClick={() => { setSelectedId(null); setPermissionsOpen((open) => !open); }}>
+            <span><PixelIcon name="shield" size={14} /></span>
+            <span><b>{connection.demoOnly ? 'Demo mode' : 'Read-only'}</b><small>{connection.demoOnly ? 'Stateless showcase' : 'Sync, AI & capsules'}</small></span>
           </button>
         </aside>
 
         <div className={`graph-stage palette-${tuning.palette} ${view === 'explore' ? 'explore-stage' : ''}`}>
-          <div className={`stage-heading ${tuning.guides && view !== 'explore' && view !== 'table' ? '' : 'guide-hidden'}`} aria-hidden={!tuning.guides || view === 'explore' || view === 'table'}>
+          <div className={`stage-heading ${tuning.guides && !isAtlasSurface ? '' : 'guide-hidden'}`} aria-hidden={!tuning.guides || isAtlasSurface}>
             <p className="eyebrow">{stageCopy.eyebrow}</p>
             <h1>{stageCopy.title}</h1>
             <p>{stageCopy.detail}</p>
           </div>
-          <div className={`field-readout ${activity ? 'busy' : ''} ${(view === 'explore' || view === 'table') && !activity ? 'guide-hidden' : ''}`} aria-live="polite">
+          <div className={`field-readout ${activity ? 'busy' : ''} ${isAtlasSurface && !activity ? 'guide-hidden' : ''}`} aria-live="polite">
             {activity ? (
               <>
                 <span>{activity.label}{activity.current != null ? `  ${activity.current}/${activity.total}` : ''}</span>
@@ -2867,10 +2911,10 @@ export default function Home() {
             />
           </div>
           <Suspense fallback={null}>
-          {view !== 'table' ? <TrajectoryWorkbench
+          {view === 'explore' ? <TrajectoryWorkbench
             key={`${mode}:${connection.profile?.id ?? shareName ?? 'demo'}`}
             nodes={graphNodes} edges={graphEdges} trail={activeExploreTrail} visited={exploreVisited}
-            mode={mode} hidden={view !== 'explore'}
+            mode={mode} hidden={false}
             onResume={(next) => {
               setExploreTrail(next);
               setSelectedId(next.steps[next.cursor] ?? null);
@@ -2880,7 +2924,64 @@ export default function Home() {
               setGuideIndex(-1);
             }}
           /> : null}
-          {view === 'table' ? <BookmarkTable live={mode === 'live'} refreshKey={totals.bookmark_count} nodes={graphNodes} edges={graphEdges} /> : view === 'explore' ? <ExploreGraph
+          {view === 'table' ? <BookmarkTable
+            live={mode === 'live'}
+            refreshKey={totals.bookmark_count}
+            nodes={graphNodes}
+            edges={graphEdges}
+            shortcutsBlocked={paletteOpen || helpOpen || permissionsOpen}
+            onOpenTopic={openTopicAtlas}
+            onOpenCreator={openCreatorLens}
+            onExtractMap={(topicId) => openConceptMap(topicId, 'extract')}
+          /> : view === 'atlas' ? <TopicAtlas
+            nodes={graphNodes}
+            edges={graphEdges}
+            selectedTopicId={atlasTopicId}
+            live={mode === 'live' && connection.connected}
+            enrichBusy={enrichState === 'enriching'}
+            enrichMessage={enrichMessage}
+            onSelectTopic={setAtlasTopicId}
+            onExtractMap={(topicId) => openConceptMap(topicId, 'extract')}
+            onBridgeTopic={(topicId) => openConceptMap(topicId, 'bridge')}
+            onOpenCreator={openCreatorLens}
+            onEnrich={mode === 'live' && connection.connected ? () => void enrichBookmarks() : undefined}
+          /> : view === 'voices' ? <CreatorRadar
+            nodes={graphNodes}
+            edges={graphEdges}
+            selectedHandle={voicesHandle}
+            live={mode === 'live' && connection.connected}
+            scoutBusy={scoutState === 'scouting'}
+            scoutMessage={scoutMessage}
+            onSelectHandle={setVoicesHandle}
+            onOpenTopic={openTopicAtlas}
+            onExtractMap={(topicId) => openConceptMap(topicId, 'extract')}
+            onScout={mode === 'live' && connection.connected ? () => void runScout() : undefined}
+            onTryCombine={loadDemoCombination}
+            onImportCapsule={() => importRef.current?.click()}
+          /> : view === 'concepts' ? <ConceptMapStudio
+            nodes={graphNodes}
+            edges={graphEdges}
+            focusTopicId={atlasTopicId}
+            studioTab={conceptMode}
+            mode={mode}
+            theme={theme}
+            onStudioTabChange={setConceptMode}
+            onFocusTopicChange={setAtlasTopicId}
+            onOpenCreator={openCreatorLens}
+            onOpenTopic={openTopicAtlas}
+            onExportCapsule={(topicId) => exportNeighborhood(topicId)}
+            onUseBridge={(route) => {
+              const next = { steps: route.nodeIds, cursor: route.nodeIds.length - 1 };
+              setExploreTrail(next);
+              setSelectedId(next.steps[next.cursor] ?? null);
+              setExploreVisited((current) => new Set([...current, ...next.steps]));
+              setView('explore');
+            }}
+            onSwitchSubmode={(submode) => {
+              if (submode === 'explore') enterView('explore');
+              else if (submode === 'globe') enterView('map');
+            }}
+          /> : view === 'explore' ? <ExploreGraph
             orientation={exploreOrientation} onOrientationChange={setExploreOrientation}
             nodes={graphNodes} edges={graphEdges} selectedId={selectedId} trail={activeExploreTrail} visited={exploreVisited} mode={mode} theme={theme}
             shortcutsBlocked={paletteOpen || helpOpen || tuningOpen || showInspector}
@@ -2895,10 +2996,10 @@ export default function Home() {
             onHome={() => enterView('explore')}
             onInspect={() => setExploreDetailsOpen(true)}
             onSearch={() => { setPaletteIndex(0); setPaletteOpen(true); }}
-            onScout={() => enterView('scout')}
+            onScout={() => enterView('voices')}
           /> : <GraphCanvas nodes={renderedNodes} edges={renderedEdges} selectedId={selectedId} searchNeedleRef={searchNeedleRef} tuning={viewTuning} freshIds={freshIds} busy={globeBusy} frameToken={frameToken} frameIds={frameIds} onSelect={handleSelect} />}
           </Suspense>
-          <div className={`legend ${tuning.guides && view !== 'explore' && view !== 'table' ? '' : 'guide-hidden'}`} aria-label="Graph legend" aria-hidden={!tuning.guides || view === 'explore' || view === 'table'}>
+          <div className={`legend ${tuning.guides && !isAtlasSurface ? '' : 'guide-hidden'}`} aria-label="Graph legend" aria-hidden={!tuning.guides || isAtlasSurface}>
             {view === 'blend' && seedGraph ? (
               <>
                 <span><i className="local-dot" />Yours</span>
@@ -3015,7 +3116,7 @@ export default function Home() {
                 <button type="button" onClick={seedNeighborhood}>Grow from here</button>
                 {view === 'neighborhood' && neighborhoodDepth < 4 ? <button type="button" onClick={growNeighborhood}>+ one step</button> : null}
                 {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
-                <button type="button" onClick={exportNeighborhood}>Export file</button>
+                <button type="button" onClick={() => exportNeighborhood()}>Export file</button>
                 <button type="button" onClick={() => importRef.current?.click()}>Import a graph</button>
                 {mode === 'live' && fieldScope === 'overview' ? <button type="button" onClick={pullWiderField}>Load more nodes</button> : null}
                 {mode === 'shared' && incomingShare ? <button type="button" onClick={combineIncomingWithDemo}>Combine with demo</button> : null}
@@ -3026,7 +3127,7 @@ export default function Home() {
               {capsuleMessage ? <p className="capsule-message">{capsuleMessage}</p> : null}
               {shareUrl ? <a className="node-link" href={shareUrl}>{shareUrl.replace(/^https?:\/\//, '')}</a> : null}
             </>
-          ) : view !== 'map' && view !== 'explore' && view !== 'table' ? (
+          ) : !isAtlasSurface && view !== 'map' ? (
             <div className="view-panel">
               <p className="eyebrow">{view === 'people' ? 'PEOPLE' : view === 'threads' ? 'TOPICS' : view === 'bookmarks' ? 'BOOKMARKS' : view === 'scout' ? 'GROK SCOUT' : view === 'neighborhood' ? 'NEIGHBORHOOD' : view === 'feeds' ? 'RSS' : 'COMBINED MAP'}</p>
               <h2>{view === 'people' ? 'Authors and accounts you follow.' : view === 'threads' ? 'Topics.' : view === 'bookmarks' ? 'Saved posts.' : view === 'scout' ? 'Suggested posts.' : view === 'neighborhood' ? 'This neighborhood.' : view === 'feeds' ? 'Linked sites and feeds.' : seedGraph ? `Yours and ${seedGraph.name}` : 'Combine two graphs.'}</h2>
@@ -3051,7 +3152,7 @@ export default function Home() {
                 <div className="view-actions">
                   {neighborhoodDepth < 4 ? <button className="wide-connect" type="button" onClick={growNeighborhood}>Grow one more step</button> : null}
                   {!connection.demoOnly ? <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
-                  <button className="wide-connect" type="button" onClick={exportNeighborhood}>Export file</button>
+                  <button className="wide-connect" type="button" onClick={() => exportNeighborhood()}>Export file</button>
                 </div>
               ) : null}
               {view === 'blend' ? (
@@ -3184,7 +3285,7 @@ export default function Home() {
                   : 'Copy a URL to this neighborhood. Anyone with the link can explore people, topics, and how they connect. Bookmark text is left out. You can still export a .stimgraph file.'}</p>
                 <div>
                   {incomingShare && mode === 'shared' ? <button type="button" onClick={combineIncomingWithDemo}>Combine with demo</button> : null}
-                  {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button> : <button type="button" onClick={exportNeighborhood}>Export .stimgraph file</button>}
+                  {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button> : <button type="button" onClick={() => exportNeighborhood()}>Export .stimgraph file</button>}
                   <button type="button" onClick={loadDemoCombination}>Try a second graph</button>
                   <button type="button" onClick={() => importRef.current?.click()}>Open .stimgraph file</button>
                   {!connection.demoOnly ? <button type="button" onClick={() => void probeRss()} disabled={rssState === 'probing'}>{rssState === 'probing' ? 'Probing RSS…' : 'Probe RSS on linked sites'}</button> : null}

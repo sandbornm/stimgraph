@@ -9,15 +9,20 @@ type Props = {
   selectedId?: string;
   mode: 'demo' | 'live' | 'shared';
   onUse: (route: ConceptBridge, question: string) => void;
+  onRouteChange?: (route: ConceptBridge | null) => void;
 };
 
-export function ConceptBridges({ index, selectedId, mode, onUse }: Props) {
+export function ConceptBridges({ index, selectedId, mode, onUse, onRouteChange }: Props) {
   const topics = [...index.nodes.values()].filter((node) => node.kind === 'topic').sort((a, b) => a.label.localeCompare(b.label));
   const [fromId, setFromId] = useState(index.nodes.get(selectedId ?? '')?.kind === 'topic' ? selectedId! : topics[0]?.id ?? '');
   const [toId, setToId] = useState('');
   const from = topics.some((node) => node.id === fromId) ? fromId : '';
   const to = topics.some((node) => node.id === toId) ? toId : '';
   const topologyKey = useMemo(() => [...index.nodes.keys()].sort().join('|') + [...index.links].flatMap(([id, links]) => links.map(({ node, edge }) => `${id}:${node.id}:${edge.kind}`)).sort().join('|'), [index]);
+  const hasEndpoints = Boolean(from && to && from !== to);
+  useEffect(() => {
+    if (!hasEndpoints) onRouteChange?.(null);
+  }, [hasEndpoints, onRouteChange]);
   return <section className="concept-bridges" aria-label="Concept bridges">
     <div className="trajectory-section-title"><h2>What connects these concepts?</h2><span>A → B</span></div>
     <p className="bridge-intro">Choose two ideas. See the saved posts between them, then ask Grok to help make sense of the route.</p>
@@ -27,12 +32,12 @@ export function ConceptBridges({ index, selectedId, mode, onUse }: Props) {
       <label>Concept B<select value={to} onChange={(event) => setToId(event.target.value)}><option value="">Choose a destination</option>{topics.map((node) => <option key={node.id} value={node.id} disabled={node.id === from}>{node.label}</option>)}</select></label>
     </div>
     {topics.length < 2 ? <p className="trajectory-muted">This map needs at least two topics. Add bookmarks or analyze their topics first.</p>
-      : from && to && from !== to ? <BridgeResults key={`${from}|${to}|${topologyKey}`} index={index} from={from} to={to} mode={mode} onUse={onUse} />
+      : hasEndpoints ? <BridgeResults key={`${from}|${to}|${topologyKey}`} index={index} from={from} to={to} mode={mode} onUse={onUse} onRouteChange={onRouteChange} />
         : <p className="trajectory-muted">Choose two different concepts to find a bridge.</p>}
   </section>;
 }
 
-function BridgeResults({ index, from, to, mode, onUse }: Pick<Props, 'index' | 'mode' | 'onUse'> & { from: string; to: string }) {
+function BridgeResults({ index, from, to, mode, onUse, onRouteChange }: Pick<Props, 'index' | 'mode' | 'onUse' | 'onRouteChange'> & { from: string; to: string }) {
   const routes = useMemo(() => findConceptBridges(index, from, to), [index, from, to]);
   const [routeId, setRouteId] = useState(routes[0]?.id ?? '');
   const [busy, setBusy] = useState(false);
@@ -43,6 +48,9 @@ function BridgeResults({ index, from, to, mode, onUse }: Pick<Props, 'index' | '
   const route = routes.find((candidate) => candidate.id === routeId) ?? routes[0];
   const routeAdvice = advice?.routeId === route?.id ? advice : null;
   useEffect(() => () => controllerRef.current?.abort(), []);
+  useEffect(() => {
+    onRouteChange?.(route ?? null);
+  }, [onRouteChange, route]);
 
   const askGrok = async () => {
     if (busy) return;
