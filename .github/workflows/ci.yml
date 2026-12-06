@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +21,7 @@ env:
   X_REDIRECT_URI: http://127.0.0.1:3012/api/auth/x/callback
   XAI_API_KEY: ''
   STIMGRAPH_BACKGROUND_POLL: 'false'
+  WRANGLER_SEND_METRICS: 'false'
 
 jobs:
   check:
@@ -37,6 +39,12 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run check
       - run: pnpm run build:local
+      - name: Verify Cloudflare Worker demo bundle
+        env:
+          NEXT_PUBLIC_SITE_URL: https://stimgraph.momnt.dev
+        run: |
+          pnpm run build
+          pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
 
   local-runtime:
     name: Local SQLite runtime integration (Node 24)

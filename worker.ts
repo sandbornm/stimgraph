@@ -1,11 +1,13 @@
 import app from 'vinext/server/app-router-entry';
 import { pollConnectedAccounts } from './lib/background-sync';
+import { isDemoOnlyDeployment } from './lib/demo-mode';
 import { getRuntimeValue } from './lib/runtime-env';
 import { trustedTailnetLogin } from './lib/background-policy';
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const tailnet = getRuntimeValue('STIMGRAPH_TAILNET') === 'true';
+    const demoOnly = isDemoOnlyDeployment(getRuntimeValue);
     const url = new URL(request.url);
     if (tailnet) {
       const trusted = trustedTailnetLogin(request.headers, getRuntimeValue('STIMGRAPH_TAILNET_LOGIN'));
@@ -35,9 +37,17 @@ const worker = {
       privateResponse.headers.set('X-Frame-Options', 'DENY');
       return privateResponse;
     }
+    if (demoOnly) {
+      const demoResponse = new Response(response.body, response);
+      demoResponse.headers.set('X-Content-Type-Options', 'nosniff');
+      demoResponse.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+      demoResponse.headers.set('X-Frame-Options', 'DENY');
+      return demoResponse;
+    }
     return response;
   },
   async scheduled() {
+    if (isDemoOnlyDeployment(getRuntimeValue)) return;
     await pollConnectedAccounts();
   },
 };

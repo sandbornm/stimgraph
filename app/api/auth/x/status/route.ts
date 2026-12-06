@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { loadXSessionPayloadState } from '@/db/storage';
+import { isDemoOnlyDeployment } from '@/lib/demo-mode';
 import { requestOrigin } from '@/lib/request-origin';
 import { presentedRevocationPending } from '@/lib/revocation-pending';
 import { readSessionCookie, sessionCookieSecure } from '@/lib/session-cookie';
@@ -11,6 +12,13 @@ import { xAuthConfigured } from '@/lib/x-auth-config';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
+  if (isDemoOnlyDeployment(getRuntimeValue)) {
+    return NextResponse.json({
+      connected: false,
+      configured: false,
+      backgroundPolling: false,
+    });
+  }
   const configured = xAuthConfigured(getRuntimeValue);
   const backgroundPolling = getRuntimeValue('STIMGRAPH_BACKGROUND_POLL') === 'true';
   const active = await getActiveXSession(request);
