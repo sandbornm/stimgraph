@@ -1,0 +1,70 @@
+name: CD (Cloudflare Workers Demo)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: cd-cloudflare-demo-prod
+  cancel-in-progress: false
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  NEXT_PUBLIC_SITE_URL: https://stimgraph.momnt.dev
+  WRANGLER_SEND_METRICS: 'false'
+
+jobs:
+  deploy-demo:
+    name: Deploy demo to Cloudflare Workers
+    if: github.repository == 'sandbornm/stimgraph' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check Cloudflare deploy credentials
+        id: creds
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Cloudflare Workers Demo Deploy Skipped"
+              echo "Add \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` in repository Actions secrets to enable automatic deploys to \`stimgraph.momnt.dev\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.creds.outputs.configured == 'true'
+
+      - uses: pnpm/action-setup@v6
+        if: steps.creds.outputs.configured == 'true'
+
+      - uses: actions/setup-node@v7
+        if: steps.creds.outputs.configured == 'true'
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.creds.outputs.configured == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build Cloudflare Worker demo bundle
+        if: steps.creds.outputs.configured == 'true'
+        run: pnpm run build
+
+      - name: Deploy production demo (stimgraph.momnt.dev)
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy --config wrangler.demo.json

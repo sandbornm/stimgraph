@@ -1,0 +1,34 @@
+{
+  "name": "stimgraph-demo",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "no_bundle": true,
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": ["**/*.js", "**/*.mjs"]
+    }
+  ],
+  "assets": {
+    "directory": "dist/client",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "routes": [
+    {
+      "pattern": "stimgraph.momnt.dev",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "NEXT_PUBLIC_SITE_URL": "https://stimgraph.momnt.dev",
+    "STIMGRAPH_DEMO_ONLY": "true",
+    "STIMGRAPH_TAILNET": "false",
+    "STIMGRAPH_BACKGROUND_POLL": "false",
+    "STIMGRAPH_AGENT_API": "off"
+  },
+  "observability": {
+    "enabled": true
+  }
+}
