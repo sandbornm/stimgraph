@@ -17,6 +17,7 @@ export async function GET(request: NextRequest) {
       connected: false,
       configured: false,
       backgroundPolling: false,
+      demoOnly: true,
     });
   }
   const configured = xAuthConfigured(getRuntimeValue);

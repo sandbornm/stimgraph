@@ -1432,6 +1432,7 @@ function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, time
 type ConnectionState = {
   connected: boolean;
   configured?: boolean;
+  demoOnly?: boolean;
   backgroundPolling?: boolean;
   revocationPending?: boolean;
   profile?: { id: string; username: string; name: string; profileImageUrl?: string };
@@ -2617,6 +2618,10 @@ export default function Home() {
   };
 
   const copyShareLink = async () => {
+    if (connection.demoOnly) {
+      setCapsuleMessage('Hosted share links are off on this stateless demo. Use Export file to share a .stimgraph capsule.');
+      return;
+    }
     const capsule = makeShareCapsule();
     if (!capsule) return;
     setCapsuleMessage('Publishing a link…');
@@ -3009,7 +3014,7 @@ export default function Home() {
               <div className="focus-actions">
                 <button type="button" onClick={seedNeighborhood}>Grow from here</button>
                 {view === 'neighborhood' && neighborhoodDepth < 4 ? <button type="button" onClick={growNeighborhood}>+ one step</button> : null}
-                <button type="button" onClick={() => void copyShareLink()}>Copy link</button>
+                {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
                 <button type="button" onClick={exportNeighborhood}>Export file</button>
                 <button type="button" onClick={() => importRef.current?.click()}>Import a graph</button>
                 {mode === 'live' && fieldScope === 'overview' ? <button type="button" onClick={pullWiderField}>Load more nodes</button> : null}
@@ -3045,13 +3050,13 @@ export default function Home() {
               {view === 'neighborhood' ? (
                 <div className="view-actions">
                   {neighborhoodDepth < 4 ? <button className="wide-connect" type="button" onClick={growNeighborhood}>Grow one more step</button> : null}
-                  <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy link</button>
+                  {!connection.demoOnly ? <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
                   <button className="wide-connect" type="button" onClick={exportNeighborhood}>Export file</button>
                 </div>
               ) : null}
               {view === 'blend' ? (
                 <div className="view-actions">
-                  <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy this overlap</button>
+                  {!connection.demoOnly ? <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy this overlap</button> : null}
                   <button className="wide-connect" type="button" onClick={() => importRef.current?.click()}>Open .stimgraph file</button>
                   {seedGraph ? <button className="wide-connect" type="button" onClick={clearCombination}>Separate graphs</button> : null}
                 </div>
@@ -3173,14 +3178,16 @@ export default function Home() {
 
               <section className="sharing-card" aria-label="Combine graphs">
                 <p className="eyebrow">SHARE</p>
-                <h3>Send a link.</h3>
-                <p>Copy a URL to this neighborhood. Anyone with the link can explore people, topics, and how they connect. Bookmark text is left out. You can still export a .stimgraph file.</p>
+                <h3>{connection.demoOnly ? 'Export or combine a capsule.' : 'Send a link.'}</h3>
+                <p>{connection.demoOnly
+                  ? 'This public demo is stateless, so hosted share links are off. Export or import a .stimgraph file locally—bookmark text stays out.'
+                  : 'Copy a URL to this neighborhood. Anyone with the link can explore people, topics, and how they connect. Bookmark text is left out. You can still export a .stimgraph file.'}</p>
                 <div>
                   {incomingShare && mode === 'shared' ? <button type="button" onClick={combineIncomingWithDemo}>Combine with demo</button> : null}
-                  <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button>
+                  {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button> : <button type="button" onClick={exportNeighborhood}>Export .stimgraph file</button>}
                   <button type="button" onClick={loadDemoCombination}>Try a second graph</button>
                   <button type="button" onClick={() => importRef.current?.click()}>Open .stimgraph file</button>
-                  <button type="button" onClick={() => void probeRss()} disabled={rssState === 'probing'}>{rssState === 'probing' ? 'Probing RSS…' : 'Probe RSS on linked sites'}</button>
+                  {!connection.demoOnly ? <button type="button" onClick={() => void probeRss()} disabled={rssState === 'probing'}>{rssState === 'probing' ? 'Probing RSS…' : 'Probe RSS on linked sites'}</button> : null}
                 </div>
                 {capsuleMessage ? <p className="capsule-message">{capsuleMessage}</p> : null}
               </section>

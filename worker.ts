@@ -1,14 +1,36 @@
 import app from 'vinext/server/app-router-entry';
 import { pollConnectedAccounts } from './lib/background-sync';
-import { isDemoOnlyDeployment } from './lib/demo-mode';
+import { demoOnlyApiAllowed, isDemoOnlyDeployment } from './lib/demo-mode';
 import { getRuntimeValue } from './lib/runtime-env';
 import { trustedTailnetLogin } from './lib/background-policy';
+
+function applyDemoHeaders(response: Response) {
+  const demoResponse = new Response(response.body, response);
+  demoResponse.headers.set('X-Content-Type-Options', 'nosniff');
+  demoResponse.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  demoResponse.headers.set('X-Frame-Options', 'DENY');
+  return demoResponse;
+}
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const tailnet = getRuntimeValue('STIMGRAPH_TAILNET') === 'true';
     const demoOnly = isDemoOnlyDeployment(getRuntimeValue);
     const url = new URL(request.url);
+    if (demoOnly) {
+      if (url.pathname.startsWith('/api/') && !demoOnlyApiAllowed(url.pathname)) {
+        return applyDemoHeaders(Response.json(
+          { error: 'Demo-only showcase. Self-host Stimgraph privately to connect X or store data.' },
+          { status: 403, headers: { 'Cache-Control': 'private, no-store' } },
+        ));
+      }
+      if (url.pathname.startsWith('/s/')) {
+        return applyDemoHeaders(new Response(
+          'Shared map links are disabled on the stateless demo showcase. Export or import a .stimgraph file instead.',
+          { status: 404, headers: { 'Cache-Control': 'private, no-store' } },
+        ));
+      }
+    }
     if (tailnet) {
       const trusted = trustedTailnetLogin(request.headers, getRuntimeValue('STIMGRAPH_TAILNET_LOGIN'));
       const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
@@ -37,13 +59,7 @@ const worker = {
       privateResponse.headers.set('X-Frame-Options', 'DENY');
       return privateResponse;
     }
-    if (demoOnly) {
-      const demoResponse = new Response(response.body, response);
-      demoResponse.headers.set('X-Content-Type-Options', 'nosniff');
-      demoResponse.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-      demoResponse.headers.set('X-Frame-Options', 'DENY');
-      return demoResponse;
-    }
+    if (demoOnly) return applyDemoHeaders(response);
     return response;
   },
   async scheduled() {

@@ -121,7 +121,7 @@ pnpm run start:local  # Serve local production build on 127.0.0.1:3001
 | Workflow | Trigger | What It Does |
 | --- | --- | --- |
 | [CI](.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual dispatch | Runs `pnpm run check`, `pnpm run build:local`, Cloudflare demo bundle dry-run (`wrangler.demo.json`), Node 24 local SQLite integration (`scripts/test-local.mjs`), and `gitleaks` secret scanning |
-| [CD (Cloudflare Workers Demo)](.github/workflows/cd.yml) | Pushes to `main`, same-repo PRs, manual dispatch | Deploys the stateless demo showcase to `stimgraph.momnt.dev` on `main` and uploads PR preview versions (`pr-<num>`) on pull requests |
+| [CD (Cloudflare Workers Demo)](.github/workflows/cd.yml) | Pushes to `main`, manual dispatch on `main` | Deploys the stateless `stimgraph-demo` showcase to `stimgraph.momnt.dev` sequentially with zero credentials or D1 bindings |
 | [Gemini PR review](.github/workflows/gemini-review.yml) | Manual dispatch on `main` | Advisory diff review via keyless Vertex WIF |
 
 To activate automatic Cloudflare deploys, add two repository Actions secrets:
