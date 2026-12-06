@@ -2580,15 +2580,16 @@ export default function Home() {
     setSelectedId(graphNodes[0]?.id ?? null);
   };
 
-  const makeShareCapsule = (): GraphCapsule | null => {
+  const makeShareCapsule = (preferredRootId?: string): GraphCapsule | null => {
     const nonBookmarkNodes = graphNodes.filter((node) => node.kind !== 'source' && node.kind !== 'scout' && !isSelf(node));
     const nonBookmarkIds = new Set(nonBookmarkNodes.map((node) => node.id));
-    let rootId = selectedId && nonBookmarkIds.has(selectedId) ? selectedId : null;
-    if (!rootId && selectedId) {
+    const candidateRootId = preferredRootId ?? selectedId;
+    let rootId = candidateRootId && nonBookmarkIds.has(candidateRootId) ? candidateRootId : null;
+    if (!rootId && candidateRootId) {
       const neighborEdge = graphEdges.find((edge) =>
-        (edge.from === selectedId && nonBookmarkIds.has(edge.to)) ||
-        (edge.to === selectedId && nonBookmarkIds.has(edge.from)));
-      rootId = neighborEdge ? (neighborEdge.from === selectedId ? neighborEdge.to : neighborEdge.from) : null;
+        (edge.from === candidateRootId && nonBookmarkIds.has(edge.to)) ||
+        (edge.to === candidateRootId && nonBookmarkIds.has(edge.from)));
+      rootId = neighborEdge ? (neighborEdge.from === candidateRootId ? neighborEdge.to : neighborEdge.from) : null;
     }
     rootId ??= nonBookmarkNodes[0]?.id ?? null;
     if (!rootId) return null;
@@ -2622,14 +2623,15 @@ export default function Home() {
     };
   };
 
-  const exportNeighborhood = () => {
-    const capsule = makeShareCapsule();
+  const exportNeighborhood = (preferredRootId?: string) => {
+    const capsule = makeShareCapsule(preferredRootId);
     if (!capsule) return;
     const blob = new Blob([JSON.stringify(capsule, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `stimgraph-${slug(selected?.label ?? 'neighborhood')}.stimgraph`;
+    const labelNode = preferredRootId ? graphNodes.find((node) => node.id === preferredRootId) : selected;
+    link.download = `stimgraph-${slug(labelNode?.label ?? 'neighborhood')}.stimgraph`;
     link.click();
     URL.revokeObjectURL(url);
     setCapsuleMessage(`Exported ${capsule.nodes.length} people and topics. Bookmark text stayed out.`);
@@ -2860,7 +2862,7 @@ export default function Home() {
             <button className={`rail-item ${view === 'blend' ? 'active' : ''}`} type="button" onClick={() => seedGraph ? enterView('blend') : loadDemoCombination()}><span>⌁</span>Combine</button>
             <button className={`rail-item ${view === 'neighborhood' ? 'active' : ''}`} type="button" onClick={seedNeighborhood}><span>⊙</span>Neighborhood</button>
             {!connection.demoOnly ? <button className={`rail-item ${view === 'feeds' ? 'active' : ''}`} type="button" onClick={() => enterView('feeds')}><span>⇉</span>Feeds</button> : null}
-            <button className={`rail-item ${tuningOpen ? 'active' : ''}`} type="button" onClick={() => { setTuningOpen((open) => !open); enterView('map'); flyTo(graphNodes.map((node) => node.id)); }}><span>◌</span>Tune</button>
+            <button className={`rail-item ${tuningOpen ? 'active' : ''}`} type="button" onClick={() => { const nextOpen = view === 'map' ? !tuningOpen : true; enterView('map'); setTuningOpen(nextOpen); flyTo(graphNodes.map((node) => node.id)); }}><span>◌</span>Tune</button>
             <button className={`rail-item ${guideIndex >= 0 ? 'active' : ''}`} type="button" onClick={() => runGuide(1)}><span>◐</span>Guide</button>
             <button className="rail-item" type="button" onClick={() => { setGuideIndex(-1); rediscover(); }}><span>◷</span>Rediscover</button>
             </details>
@@ -2957,17 +2959,17 @@ export default function Home() {
             onTryCombine={loadDemoCombination}
             onImportCapsule={() => importRef.current?.click()}
           /> : view === 'concepts' ? <ConceptMapStudio
-            key={`${conceptMode}:${atlasTopicId ?? 'default'}`}
             nodes={graphNodes}
             edges={graphEdges}
             focusTopicId={atlasTopicId}
-            initialMode={conceptMode}
+            studioTab={conceptMode}
             mode={mode}
             theme={theme}
+            onStudioTabChange={setConceptMode}
             onFocusTopicChange={setAtlasTopicId}
             onOpenCreator={openCreatorLens}
             onOpenTopic={openTopicAtlas}
-            onExportCapsule={exportNeighborhood}
+            onExportCapsule={(topicId) => exportNeighborhood(topicId)}
             onUseBridge={(route) => {
               const next = { steps: route.nodeIds, cursor: route.nodeIds.length - 1 };
               setExploreTrail(next);
@@ -3114,7 +3116,7 @@ export default function Home() {
                 <button type="button" onClick={seedNeighborhood}>Grow from here</button>
                 {view === 'neighborhood' && neighborhoodDepth < 4 ? <button type="button" onClick={growNeighborhood}>+ one step</button> : null}
                 {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
-                <button type="button" onClick={exportNeighborhood}>Export file</button>
+                <button type="button" onClick={() => exportNeighborhood()}>Export file</button>
                 <button type="button" onClick={() => importRef.current?.click()}>Import a graph</button>
                 {mode === 'live' && fieldScope === 'overview' ? <button type="button" onClick={pullWiderField}>Load more nodes</button> : null}
                 {mode === 'shared' && incomingShare ? <button type="button" onClick={combineIncomingWithDemo}>Combine with demo</button> : null}
@@ -3150,7 +3152,7 @@ export default function Home() {
                 <div className="view-actions">
                   {neighborhoodDepth < 4 ? <button className="wide-connect" type="button" onClick={growNeighborhood}>Grow one more step</button> : null}
                   {!connection.demoOnly ? <button className="wide-connect" type="button" onClick={() => void copyShareLink()}>Copy link</button> : null}
-                  <button className="wide-connect" type="button" onClick={exportNeighborhood}>Export file</button>
+                  <button className="wide-connect" type="button" onClick={() => exportNeighborhood()}>Export file</button>
                 </div>
               ) : null}
               {view === 'blend' ? (
@@ -3283,7 +3285,7 @@ export default function Home() {
                   : 'Copy a URL to this neighborhood. Anyone with the link can explore people, topics, and how they connect. Bookmark text is left out. You can still export a .stimgraph file.'}</p>
                 <div>
                   {incomingShare && mode === 'shared' ? <button type="button" onClick={combineIncomingWithDemo}>Combine with demo</button> : null}
-                  {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button> : <button type="button" onClick={exportNeighborhood}>Export .stimgraph file</button>}
+                  {!connection.demoOnly ? <button type="button" onClick={() => void copyShareLink()}>Copy link to this map</button> : <button type="button" onClick={() => exportNeighborhood()}>Export .stimgraph file</button>}
                   <button type="button" onClick={loadDemoCombination}>Try a second graph</button>
                   <button type="button" onClick={() => importRef.current?.click()}>Open .stimgraph file</button>
                   {!connection.demoOnly ? <button type="button" onClick={() => void probeRss()} disabled={rssState === 'probing'}>{rssState === 'probing' ? 'Probing RSS…' : 'Probe RSS on linked sites'}</button> : null}

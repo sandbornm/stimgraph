@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   buildTopicAtlas,
   conceptMapToMarkdown,
@@ -10,7 +10,7 @@ import {
   type AtlasNode,
   type ConceptMapNode,
 } from '@/lib/atlas-model';
-import { findConceptBridges, type ConceptBridge } from '@/lib/bridge-model';
+import type { ConceptBridge } from '@/lib/bridge-model';
 import { buildExploreIndex } from '@/lib/explore-model';
 import type { GraphEdge } from '@/lib/graph-model';
 import { ConceptBridges } from './concept-bridges';
@@ -20,13 +20,14 @@ type Props = {
   nodes: AtlasNode[];
   edges: GraphEdge[];
   focusTopicId: string | null;
-  initialMode?: 'extract' | 'bridge';
+  studioTab: 'extract' | 'bridge';
   mode: 'demo' | 'live' | 'shared';
   theme: 'dark' | 'light';
+  onStudioTabChange: (tab: 'extract' | 'bridge') => void;
   onFocusTopicChange: (topicId: string) => void;
   onOpenCreator: (handle: string) => void;
   onOpenTopic: (topicId: string) => void;
-  onExportCapsule: () => void;
+  onExportCapsule: (focusTopicId: string) => void;
   onUseBridge: (route: ConceptBridge, question: string) => void;
   onSwitchSubmode?: (submode: 'extract' | 'bridge' | 'explore' | 'globe') => void;
 };
@@ -45,9 +46,10 @@ export function ConceptMapStudio({
   nodes,
   edges,
   focusTopicId,
-  initialMode = 'extract',
+  studioTab,
   mode,
   theme,
+  onStudioTabChange,
   onFocusTopicChange,
   onOpenCreator,
   onOpenTopic,
@@ -57,13 +59,11 @@ export function ConceptMapStudio({
 }: Props) {
   const dossiers = useMemo(() => buildTopicAtlas(nodes, edges), [nodes, edges]);
   const exploreIndex = useMemo(() => buildExploreIndex(nodes, edges), [nodes, edges]);
-  const [studioTab, setStudioTab] = useState<'extract' | 'bridge'>(initialMode);
   const [showPosts, setShowPosts] = useState(true);
   const [showCreators, setShowCreators] = useState(true);
   const [showScouts, setShowScouts] = useState(false);
   const [selectedMapNodeId, setSelectedMapNodeId] = useState<string | null>(null);
-  const [bridgeFrom, setBridgeFrom] = useState(focusTopicId ?? dossiers[0]?.id ?? '');
-  const [bridgeTo, setBridgeTo] = useState(dossiers[1]?.id ?? '');
+  const [activeBridgeRoute, setActiveBridgeRoute] = useState<ConceptBridge | null>(null);
 
   const resolvedFocusId = dossiers.some((item) => item.id === focusTopicId)
     ? focusTopicId!
@@ -81,11 +81,9 @@ export function ConceptMapStudio({
     [map, mapNodeById, selectedMapNodeId],
   );
   const activeRawNode = activeMapNode ? nodeById.get(activeMapNode.sourceId) ?? null : null;
-
-  const previewRoutes = useMemo(() => {
-    if (!bridgeFrom || !bridgeTo || bridgeFrom === bridgeTo) return [];
-    return findConceptBridges(exploreIndex, bridgeFrom, bridgeTo);
-  }, [bridgeFrom, bridgeTo, exploreIndex]);
+  const handleBridgeRouteChange = useCallback((route: ConceptBridge | null) => {
+    setActiveBridgeRoute(route);
+  }, []);
 
   const slugName = (map?.focus.label ?? 'concept-map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -103,7 +101,7 @@ export function ConceptMapStudio({
               role="tab"
               aria-selected={studioTab === 'extract'}
               className={studioTab === 'extract' ? 'active' : ''}
-              onClick={() => setStudioTab('extract')}
+              onClick={() => onStudioTabChange('extract')}
             >
               <PixelIcon name="maps" size={13} /> 2D Concept Map
             </button>
@@ -112,7 +110,7 @@ export function ConceptMapStudio({
               role="tab"
               aria-selected={studioTab === 'bridge'}
               className={studioTab === 'bridge' ? 'active' : ''}
-              onClick={() => setStudioTab('bridge')}
+              onClick={() => onStudioTabChange('bridge')}
             >
               <PixelIcon name="bridge" size={13} /> Bridge A → B
             </button>
@@ -170,7 +168,7 @@ export function ConceptMapStudio({
               >
                 Export .md
               </button>
-              <button type="button" className="atlas-action-btn" onClick={onExportCapsule}>
+              <button type="button" className="atlas-action-btn" disabled={!resolvedFocusId} onClick={() => onExportCapsule(resolvedFocusId)}>
                 .stimgraph
               </button>
             </div>
@@ -327,17 +325,17 @@ export function ConceptMapStudio({
         </>
       ) : (
         <div className="bridge-studio-wrap">
-          {previewRoutes[0] ? (
+          {activeBridgeRoute ? (
             <div className="bridge-visual-strip" aria-label="Visual bridge route">
-              {previewRoutes[0].conceptIds.map((conceptId, idx) => {
+              {activeBridgeRoute.conceptIds.map((conceptId, idx) => {
                 const concept = nodeById.get(conceptId);
-                const hop = previewRoutes[0].hops[idx];
+                const hop = activeBridgeRoute.hops[idx];
                 return (
                   <div key={conceptId} className="bridge-visual-step">
                     <button
                       type="button"
                       className="bridge-visual-node"
-                      onClick={() => { onFocusTopicChange(conceptId); setStudioTab('extract'); }}
+                      onClick={() => { onFocusTopicChange(conceptId); onStudioTabChange('extract'); }}
                     >
                       <PixelSigil seed={conceptId} color={concept?.color} size={20} variant="topic" />
                       <span>{concept?.label ?? conceptId}</span>
@@ -357,11 +355,8 @@ export function ConceptMapStudio({
               index={exploreIndex}
               selectedId={resolvedFocusId}
               mode={mode}
-              onUse={(route, question) => {
-                setBridgeFrom(route.conceptIds[0] ?? bridgeFrom);
-                setBridgeTo(route.conceptIds.at(-1) ?? bridgeTo);
-                onUseBridge(route, question);
-              }}
+              onRouteChange={handleBridgeRouteChange}
+              onUse={onUseBridge}
             />
           </div>
         </div>
