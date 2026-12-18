@@ -77,7 +77,9 @@ describe('dependency floor', () => {
     for (const version of ['4.5.0', '5.4.20', '6.4.5', '7.3.7', '8.0.16', '8.1.6', '8.2.4', '8.3.5', '8.3.6']) {
       assert.match(viteViolations({ devDependencies: { vite: version } }, lock(version)).join('\n'), /Vite dev server advisory/, version);
     }
-    assert.match(viteViolations({ devDependencies: { vite: '^8.3.0' } }, lock('8.4.4')).join('\n'), /vite \^8\.3\.0/);
+    for (const pin of ['^8.3.0', '^8.2.5', '^7.3.8', '~8.4.4', '>=8.3.7', '8.4.x', '*']) {
+      assert.match(viteViolations({ devDependencies: { vite: pin } }, lock('8.4.4')).join('\n'), /is not an exact version/, pin);
+    }
     assert.match(viteViolations({ devDependencies: { vite: '8.4.4' } }, lock('8.3.6')).join('\n'), /lockfile vite@8\.3\.6/);
     assert.match(viteViolations({ devDependencies: { vite: '8.4.4' } }, 'packages:\n').join('\n'), /lockfile has no vite/);
   });

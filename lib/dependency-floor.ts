@@ -108,16 +108,14 @@ function vitePatched(version: Version) {
   return true;
 }
 
-function vitePinVersion(pin: string) {
-  return parseVersion(pin.replace(/^[\^~=v]/, ''));
-}
 
 export function viteViolations(manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }, lockfile: string) {
   const violations: string[] = [];
   const pin = manifest.devDependencies?.vite ?? manifest.dependencies?.vite;
   if (pin !== undefined) {
-    const parsed = vitePinVersion(pin);
-    if (!parsed || !vitePatched(parsed)) violations.push('vite ' + pin + ' is in a range affected by the Vite dev server advisory');
+    const parsed = parseVersion(pin);
+    if (!parsed) violations.push('vite ' + pin + ' is not an exact version, so a later install could resolve a release affected by the Vite dev server advisory');
+    else if (!vitePatched(parsed)) violations.push('vite ' + pin + ' is in a range affected by the Vite dev server advisory');
   }
   const versions = packageVersions(lockfile, 'vite');
   if (pin !== undefined && versions.length === 0) violations.push('lockfile has no vite');
