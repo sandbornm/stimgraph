@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { dependencyViolations, lockfileViolations, pinsFromPackageJson, type DirectPins } from './dependency-floor.ts';
+import { dependencyViolations, lockfileViolations, pinsFromPackageJson, viteViolations, type DirectPins } from './dependency-floor.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const safe: DirectPins = {
@@ -70,5 +70,29 @@ describe('dependency floor', () => {
     };
     assert.deepEqual(dependencyViolations(pinsFromPackageJson(manifest)), []);
     assert.deepEqual(lockfileViolations(readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8')), []);
+  });
+
+  it('rejects every Vite release affected by the dev server advisory', () => {
+    const lock = (version: string) => ['packages:', '', '  vite@' + version + ':', '    resolution: {}', ''].join('\n');
+    for (const version of ['4.5.0', '5.4.20', '6.4.5', '7.3.7', '8.0.16', '8.1.6', '8.2.4', '8.3.5', '8.3.6']) {
+      assert.match(viteViolations({ devDependencies: { vite: version } }, lock(version)).join('\n'), /Vite dev server advisory/, version);
+    }
+    for (const pin of ['^8.3.0', '^8.2.5', '^7.3.8', '~8.4.4', '>=8.3.7', '8.4.x', '*']) {
+      assert.match(viteViolations({ devDependencies: { vite: pin } }, lock('8.4.4')).join('\n'), /is not an exact version/, pin);
+    }
+    assert.match(viteViolations({ devDependencies: { vite: '8.4.4' } }, lock('8.3.6')).join('\n'), /lockfile vite@8\.3\.6/);
+    assert.match(viteViolations({ devDependencies: { vite: '8.4.4' } }, 'packages:\n').join('\n'), /lockfile has no vite/);
+  });
+
+  it('accepts patched Vite releases and the repository Vite pin', () => {
+    const lock = (version: string) => ['packages:', '', '  vite@' + version + ':', '    resolution: {}', ''].join('\n');
+    for (const version of ['6.4.6', '7.3.8', '8.1.7', '8.2.5', '8.3.7', '8.4.4']) {
+      assert.deepEqual(viteViolations({ devDependencies: { vite: version } }, lock(version)), [], version);
+    }
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    assert.deepEqual(viteViolations(manifest, readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8')), []);
   });
 });

@@ -17,6 +17,14 @@ const REACT_SERVER_DOM_PACKAGES = [
   'react-server-dom-turbopack',
 ] as const;
 
+const VITE_PATCHED_BY_MINOR: ReadonlyArray<{ major: number; minor: number; patch: number }> = [
+  { major: 6, minor: 4, patch: 6 },
+  { major: 7, minor: 3, patch: 8 },
+  { major: 8, minor: 1, patch: 7 },
+  { major: 8, minor: 2, patch: 5 },
+  { major: 8, minor: 3, patch: 7 },
+];
+
 export type DirectPins = {
   next: string;
   eslintConfigNext: string;
@@ -84,6 +92,36 @@ export function dependencyViolations(pins: DirectPins) {
   const serverDom = parseVersion(pins.reactServerDomWebpack);
   if (!serverDom || !reactServerDomPatched(serverDom)) {
     violations.push(`react-server-dom-webpack ${pins.reactServerDomWebpack || 'missing'} is not in the patched set`);
+  }
+  return violations;
+}
+
+function vitePatched(version: Version) {
+  const [major, minor, patch] = version;
+  if (major < 4) return true;
+  if (major < 6 || (major === 6 && minor < 4)) return false;
+  const line = VITE_PATCHED_BY_MINOR.find((item) => item.major === major && item.minor === minor);
+  if (line) return patch >= line.patch;
+  if (major === 6) return true;
+  if (major === 7) return minor > 3;
+  if (major === 8) return minor > 3;
+  return true;
+}
+
+
+export function viteViolations(manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }, lockfile: string) {
+  const violations: string[] = [];
+  const pin = manifest.devDependencies?.vite ?? manifest.dependencies?.vite;
+  if (pin !== undefined) {
+    const parsed = parseVersion(pin);
+    if (!parsed) violations.push('vite ' + pin + ' is not an exact version, so a later install could resolve a release affected by the Vite dev server advisory');
+    else if (!vitePatched(parsed)) violations.push('vite ' + pin + ' is in a range affected by the Vite dev server advisory');
+  }
+  const versions = packageVersions(lockfile, 'vite');
+  if (pin !== undefined && versions.length === 0) violations.push('lockfile has no vite');
+  for (const version of versions) {
+    const parsed = parseVersion(version);
+    if (!parsed || !vitePatched(parsed)) violations.push('lockfile vite@' + version + ' is in a range affected by the Vite dev server advisory');
   }
   return violations;
 }

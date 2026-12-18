@@ -2,7 +2,14 @@ import { sites } from '@openai/sites-vite-plugin';
 import tailwindcss from '@tailwindcss/postcss';
 import { existsSync } from 'node:fs';
 import vinext from 'vinext';
-import { defineConfig } from 'vite';
+import { defineConfig, type CSSOptions } from 'vite';
+
+type VitePostcssPlugin = Extract<
+  NonNullable<CSSOptions['postcss']>,
+  { plugins?: unknown }
+>['plugins'] extends (infer P)[] | undefined
+  ? P
+  : never;
 
 const hasHostingConfig = existsSync('./.openai/hosting.json');
 
@@ -49,7 +56,7 @@ export default defineConfig(async () => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
 
   return {
-    css: { postcss: { plugins: [tailwindcss()] } },
+    css: { postcss: { plugins: [tailwindcss() as VitePostcssPlugin] } },
     server: {
       host: '127.0.0.1',
       port: 3001,
