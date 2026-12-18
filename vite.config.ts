@@ -49,7 +49,7 @@ export default defineConfig(async () => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
 
   return {
-    css: { postcss: { plugins: [tailwindcss()] } },
+    css: { postcss: { plugins: [tailwindcss() as never] } },
     server: {
       host: '127.0.0.1',
       port: 3001,
