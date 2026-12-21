@@ -21,6 +21,15 @@ globalThis.fetch = async (input, init) => {
       return Response.json({ revoked: true });
     }
     if (url.pathname === '/2/oauth2/token') return Response.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
+    if (url.pathname === '/2/tweets') {
+      const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean);
+      const known = ids.filter((postId) => Number(postId) >= 900000 && Number(postId) < 900100);
+      return Response.json({
+        data: known.map((postId) => ({ id: postId, text: `Hydrated post ${postId}`, author_id: 'fixture-author', created_at: '2021-02-03T04:05:06.000Z' })),
+        includes: { users: [{ id: 'fixture-author', username: 'fixture', name: 'Fixture' }] },
+        errors: ids.filter((postId) => !known.includes(postId)).map((postId) => ({ resource_id: postId, value: postId })),
+      });
+    }
     if (scenario.failure) return Response.json({}, { status: scenario.failure, headers: { 'Retry-After': '900' } });
     const size = Number(url.searchParams.get('max_results'));
     const offset = Number(url.searchParams.get('pagination_token') ?? 0);

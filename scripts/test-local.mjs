@@ -96,6 +96,43 @@ try {
   await waitFor(() => db.prepare('SELECT backfill_completed_at AS t FROM bookmark_sync_state').get()?.t > 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 125);
   assert.match(output, /bookmark backfill completed: 125 fetched in 2 X calls/);
+  const importPost = (query, body, extra = {}) => request(`/api/bookmarks/import${query}`, { 'Content-Type': 'text/plain', ...extra }, { method: 'POST', body });
+  const capture = JSON.stringify([
+    { id: '800001', text: 'Captured one #local', username: 'ada', author_id: '11' },
+    { id: '800002', text: 'Captured two', username: 'ada', author_id: '11' },
+    { id: '800003', text: 'Captured three', username: 'ada', author_id: '11' },
+    { id: '1', text: 'Capture must not replace the API row', username: 'ada', author_id: '11' },
+  ]);
+  const imported = await (await importPost('?label=capture-test', capture)).json();
+  assert.deepEqual([imported.status, imported.inserted, imported.upgraded, imported.unchanged], ['complete', 3, 0, 1]);
+  assert.equal(imported.hydration.available, false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 128);
+  assert.equal(db.prepare("SELECT text FROM bookmarks WHERE post_id = '1'").get().text, 'Synthetic bookmark 1');
+  assert.equal(db.prepare("SELECT source FROM bookmarks WHERE post_id = '1'").get().source, 'x_api');
+  const repeated = await (await importPost('', capture)).json();
+  assert.deepEqual([repeated.inserted, repeated.upgraded, repeated.unchanged], [0, 0, 4]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 128);
+  const idList = await (await importPost('', '900001\nhttps://x.com/a/status/900002\n777777\n')).json();
+  assert.equal(idList.hydration.available, false);
+  assert.equal(idList.coverage.pendingHydration, 3);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM import_pending').get().n, 3);
+  assert.equal((await importPost('', 'not a bookmark')).status, 400);
+  const withSession = { Cookie: '__Host-stim_x_session=fixture-session', Origin: origin };
+  const hydrated = await (await importPost('?hydrate=only', '', withSession)).json();
+  assert.deepEqual([hydrated.hydration.available, hydrated.hydration.hydrated, hydrated.hydration.unavailable], [true, 2, 1]);
+  assert.equal(db.prepare("SELECT source FROM bookmarks WHERE post_id = '900001'").get().source, 'x_api');
+  assert.equal(db.prepare("SELECT status FROM import_pending WHERE post_id = '777777'").get().status, 'unavailable');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 130);
+  const activity = await (await request('/api/activity?limit=1')).json();
+  assert.deepEqual(
+    [activity.coverage.totalStored, activity.coverage.fromApi, activity.coverage.fromImport, activity.coverage.pendingHydration, activity.coverage.unavailable],
+    [130, 127, 3, 0, 1],
+  );
+  assert.equal(activity.coverage.xWindowLimit, 800);
+  const overview = await (await request('/api/bookmarks/import')).json();
+  assert.equal(overview.runs.length, 4);
+  assert.equal(overview.runs.filter((entry) => entry.status === 'complete').length, 4);
+  assert.equal(overview.runs.filter((entry) => entry.label === 'capture-test').length, 1);
   const cookie = { Cookie: '__Host-stim_x_session=fixture-session', Origin: origin };
   const deleteAccount = { method: 'DELETE', body: JSON.stringify({ confirm: 'delete my account' }) };
   assert.equal((await request('/api/data', { ...cookie, Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' }, deleteAccount)).status, 403);
@@ -104,7 +141,7 @@ try {
   assert.equal(refused.status, 502);
   assert.equal((await refused.json()).retryable, true);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM x_sessions').get().n, 1);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 125);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 130);
   const disconnect = { method: 'POST' };
   const pending = await request('/api/auth/x/disconnect', cookie, disconnect);
   assert.deepEqual(await pending.json(), { disconnected: true, revoked: false, revocationPending: true });
@@ -117,7 +154,7 @@ try {
   const retry = await request('/api/auth/x/disconnect', cookie, disconnect);
   assert.deepEqual(await retry.json(), { disconnected: true, revoked: false, revocationPending: false });
   assert.match(retry.headers.get('set-cookie'), /Max-Age=0/i);
-  for (const table of ['bookmarks', 'bookmark_observations', 'bookmark_sync_state', 'x_sessions', 'accounts']) {
+  for (const table of ['bookmarks', 'bookmark_observations', 'bookmark_sync_state', 'import_runs', 'import_pending', 'x_sessions', 'accounts']) {
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0);
   }
   assert.equal((await request('/api/activity')).status, 401);

@@ -1,0 +1,283 @@
+import type { ImportRow, ImportSource } from './manual-import.ts';
+
+export const IMPORT_CHUNK_ROWS = 40;
+const PLACEHOLDER_BATCH = 80;
+
+export const IMPORT_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS import_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL,
+    format TEXT NOT NULL,
+    label TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    total INTEGER NOT NULL DEFAULT 0,
+    processed INTEGER NOT NULL DEFAULT 0,
+    inserted INTEGER NOT NULL DEFAULT 0,
+    upgraded INTEGER NOT NULL DEFAULT 0,
+    unchanged INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    pending INTEGER NOT NULL DEFAULT 0,
+    hydrated INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_import_runs_owner_started ON import_runs(owner_id, started_at)',
+  `CREATE TABLE IF NOT EXISTS import_pending (
+    owner_id TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    run_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, post_id)
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_import_pending_owner_status ON import_pending(owner_id, status)',
+];
+
+export const BOOKMARK_IMPORT_COLUMNS = [
+  { name: 'source', ddl: "ALTER TABLE bookmarks ADD COLUMN source TEXT NOT NULL DEFAULT 'x_api'" },
+  { name: 'first_seen_at', ddl: 'ALTER TABLE bookmarks ADD COLUMN first_seen_at INTEGER' },
+  { name: 'bookmarked_at', ddl: 'ALTER TABLE bookmarks ADD COLUMN bookmarked_at INTEGER' },
+] as const;
+
+const BACKFILL_FIRST_SEEN_SQL = `UPDATE bookmarks SET first_seen_at = COALESCE(
+    (SELECT observed_at FROM bookmark_observations o WHERE o.owner_id = bookmarks.owner_id AND o.post_id = bookmarks.post_id),
+    synced_at)
+  WHERE first_seen_at IS NULL`;
+
+function rankSql(column: string) {
+  return `CASE ${column} WHEN 'x_api' THEN 3 WHEN 'capture' THEN 2 ELSE 1 END`;
+}
+
+export async function ensureImportSchema(d1: D1Database) {
+  await d1.batch(IMPORT_SCHEMA_STATEMENTS.map((sql) => d1.prepare(sql)));
+  let addedFirstSeen = false;
+  for (const column of BOOKMARK_IMPORT_COLUMNS) {
+    try {
+      await d1.prepare(column.ddl).run();
+      if (column.name === 'first_seen_at') addedFirstSeen = true;
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
+  }
+  if (addedFirstSeen) await d1.prepare(BACKFILL_FIRST_SEEN_SQL).run();
+}
+
+export function hashtagTopicId(label: string) {
+  return label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 72);
+}
+
+export type ImportCounts = { inserted: number; upgraded: number; unchanged: number };
+
+export type ImportRunSnapshot = ImportCounts & {
+  id: string;
+  format: string;
+  label: string | null;
+  status: string;
+  total: number;
+  processed: number;
+  skipped: number;
+  pending: number;
+  hydrated: number;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+};
+
+export async function startImportRun(d1: D1Database, input: {
+  id: string; ownerId: string; format: string; label: string | null; total: number; skipped: number; now: number;
+}) {
+  await d1.prepare(`INSERT INTO import_runs (id, owner_id, format, label, status, total, skipped, started_at)
+    VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`)
+    .bind(input.id, input.ownerId, input.format, input.label, input.total, input.skipped, input.now).run();
+}
+
+export async function loadImportRun(d1: D1Database, ownerId: string, runId: string) {
+  return d1.prepare('SELECT id, status, processed, total FROM import_runs WHERE owner_id = ? AND id = ?')
+    .bind(ownerId, runId).first<{ id: string; status: string; processed: number; total: number }>();
+}
+
+export async function reopenImportRun(d1: D1Database, ownerId: string, runId: string) {
+  await d1.prepare("UPDATE import_runs SET status = 'running', error = NULL, finished_at = NULL WHERE owner_id = ? AND id = ?")
+    .bind(ownerId, runId).run();
+}
+
+export async function finishImportRun(d1: D1Database, input: {
+  id: string; ownerId: string; status: 'complete' | 'failed'; error?: string; pending: number; hydrated: number; now: number;
+}) {
+  await d1.prepare(`UPDATE import_runs SET status = ?, error = ?, pending = ?, hydrated = ?, finished_at = ?
+    WHERE owner_id = ? AND id = ?`)
+    .bind(input.status, input.error ?? null, input.pending, input.hydrated, input.now, input.ownerId, input.id).run();
+}
+
+export async function existingSources(d1: D1Database, ownerId: string, postIds: string[]) {
+  const found = new Map<string, ImportSource>();
+  for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
+    const slice = postIds.slice(index, index + PLACEHOLDER_BATCH);
+    const result = await d1.prepare(
+      `SELECT post_id, source FROM bookmarks WHERE owner_id = ? AND post_id IN (${slice.map(() => '?').join(',')})`,
+    ).bind(ownerId, ...slice).all<{ post_id: string; source: ImportSource }>();
+    for (const row of result.results) found.set(row.post_id, row.source);
+  }
+  return found;
+}
+
+const RANK_ORDER: Record<ImportSource, number> = { archive: 1, capture: 2, x_api: 3 };
+
+export async function applyImportRows(d1: D1Database, input: {
+  ownerId: string; runId: string; rows: ImportRow[]; startIndex?: number; now: number;
+}): Promise<ImportCounts & { processed: number }> {
+  const counts: ImportCounts = { inserted: 0, upgraded: 0, unchanged: 0 };
+  let processed = input.startIndex ?? 0;
+  for (let offset = processed; offset < input.rows.length; offset += IMPORT_CHUNK_ROWS) {
+    const chunk = input.rows.slice(offset, offset + IMPORT_CHUNK_ROWS);
+    const existing = await existingSources(d1, input.ownerId, chunk.map((row) => row.postId));
+    const statements: D1PreparedStatement[] = [];
+    const chunkCounts: ImportCounts = { inserted: 0, upgraded: 0, unchanged: 0 };
+    for (const row of chunk) {
+      const current = existing.get(row.postId);
+      const writes = current === undefined || RANK_ORDER[row.source] > RANK_ORDER[current];
+      if (current === undefined) chunkCounts.inserted += 1;
+      else if (writes) chunkCounts.upgraded += 1;
+      else chunkCounts.unchanged += 1;
+      if (writes) {
+        statements.push(upsertStatement(d1, input.ownerId, row, input.now));
+        for (const hashtag of row.hashtags) {
+          const topic = hashtagTopicId(hashtag);
+          if (!topic) continue;
+          statements.push(
+            d1.prepare(`INSERT INTO topics (owner_id, id, label, source, created_at) VALUES (?, ?, ?, 'hashtag', ?)
+              ON CONFLICT(owner_id, id) DO UPDATE SET label = excluded.label`).bind(input.ownerId, topic, hashtag, input.now),
+            d1.prepare(`INSERT INTO bookmark_topics (owner_id, post_id, topic_id, confidence, evidence, source)
+              VALUES (?, ?, ?, 100, ?, 'hashtag')
+              ON CONFLICT(owner_id, post_id, topic_id) DO UPDATE SET evidence = excluded.evidence`)
+              .bind(input.ownerId, row.postId, topic, '#' + hashtag),
+          );
+        }
+      } else if (row.bookmarkedAt !== undefined) {
+        statements.push(d1.prepare(`UPDATE bookmarks SET bookmarked_at = ?
+          WHERE owner_id = ? AND post_id = ? AND bookmarked_at IS NULL`).bind(row.bookmarkedAt, input.ownerId, row.postId));
+      }
+    }
+    processed = offset + chunk.length;
+    counts.inserted += chunkCounts.inserted;
+    counts.upgraded += chunkCounts.upgraded;
+    counts.unchanged += chunkCounts.unchanged;
+    statements.push(d1.prepare(`UPDATE import_runs SET processed = ?, inserted = inserted + ?, upgraded = upgraded + ?, unchanged = unchanged + ?
+      WHERE owner_id = ? AND id = ?`).bind(processed, chunkCounts.inserted, chunkCounts.upgraded, chunkCounts.unchanged, input.ownerId, input.runId));
+    await d1.batch(statements);
+  }
+  return { ...counts, processed };
+}
+
+function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: number) {
+  return d1.prepare(`INSERT INTO bookmarks (
+      owner_id, post_id, author_id, author_username, author_name, author_profile_image_url, text, created_at, language,
+      entities_json, metrics_json, synced_at, source, first_seen_at, bookmarked_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_id, post_id) DO UPDATE SET
+      author_id = excluded.author_id,
+      author_username = excluded.author_username,
+      author_name = excluded.author_name,
+      author_profile_image_url = excluded.author_profile_image_url,
+      text = excluded.text,
+      created_at = COALESCE(excluded.created_at, bookmarks.created_at),
+      language = COALESCE(excluded.language, bookmarks.language),
+      entities_json = excluded.entities_json,
+      metrics_json = excluded.metrics_json,
+      synced_at = excluded.synced_at,
+      source = excluded.source,
+      bookmarked_at = COALESCE(bookmarks.bookmarked_at, excluded.bookmarked_at)
+    WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')}`).bind(
+    ownerId, row.postId, row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl ?? null, row.text,
+    row.createdAt ?? null, row.language ?? null, JSON.stringify(row.entities), JSON.stringify(row.metrics), now,
+    row.source, now, row.bookmarkedAt ?? null,
+  );
+}
+
+export async function queuePendingHydration(d1: D1Database, input: {
+  ownerId: string; runId: string; postIds: string[]; now: number;
+}) {
+  for (let index = 0; index < input.postIds.length; index += IMPORT_CHUNK_ROWS) {
+    const statements = input.postIds.slice(index, index + IMPORT_CHUNK_ROWS).map((postId) => d1.prepare(
+      `INSERT INTO import_pending (owner_id, post_id, status, run_id, created_at, updated_at)
+      SELECT ?, ?, 'pending', ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM bookmarks WHERE owner_id = ? AND post_id = ? AND source = 'x_api')
+      ON CONFLICT(owner_id, post_id) DO NOTHING`,
+    ).bind(input.ownerId, postId, input.runId, input.now, input.now, input.ownerId, postId));
+    if (statements.length) await d1.batch(statements);
+  }
+}
+
+export async function resolvePendingHydration(d1: D1Database, input: {
+  ownerId: string; hydrated: string[]; unavailable: string[]; now: number;
+}) {
+  const statements: D1PreparedStatement[] = [];
+  for (const postId of input.hydrated) {
+    statements.push(d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(input.ownerId, postId));
+  }
+  for (const postId of input.unavailable) {
+    statements.push(d1.prepare(`UPDATE import_pending SET status = 'unavailable', attempts = attempts + 1,
+      last_error = 'not returned by X', updated_at = ? WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
+  }
+  for (let index = 0; index < statements.length; index += IMPORT_CHUNK_ROWS) {
+    await d1.batch(statements.slice(index, index + IMPORT_CHUNK_ROWS));
+  }
+}
+
+export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {
+  const result = await d1.prepare(`SELECT post_id FROM import_pending WHERE owner_id = ? AND status = 'pending'
+    ORDER BY created_at ASC, post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
+  return result.results.map((row) => row.post_id);
+}
+
+export async function listImportRuns(d1: D1Database, ownerId: string, limit = 10): Promise<ImportRunSnapshot[]> {
+  const result = await d1.prepare(`SELECT id, format, label, status, total, processed, inserted, upgraded, unchanged, skipped,
+    pending, hydrated, error, started_at AS startedAt, finished_at AS finishedAt
+    FROM import_runs WHERE owner_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`).bind(ownerId, limit).all<ImportRunSnapshot>();
+  return result.results;
+}
+
+export type BookmarkCoverage = {
+  totalStored: number;
+  fromApi: number;
+  fromImport: number;
+  fromArchive: number;
+  fromCapture: number;
+  pendingHydration: number;
+  unavailable: number;
+  xWindowLimit: number;
+  beyondXWindow: number;
+  oldestPostAt: string | null;
+  newestPostAt: string | null;
+};
+
+export async function readBookmarkCoverage(d1: D1Database, ownerId: string, xWindowLimit: number): Promise<BookmarkCoverage> {
+  const counts = await d1.prepare(`SELECT COUNT(*) AS total,
+    COALESCE(SUM(source = 'x_api'), 0) AS api, COALESCE(SUM(source = 'archive'), 0) AS archive,
+    COALESCE(SUM(source = 'capture'), 0) AS capture, MIN(created_at) AS oldest, MAX(created_at) AS newest
+    FROM bookmarks WHERE owner_id = ?`).bind(ownerId)
+    .first<{ total: number; api: number; archive: number; capture: number; oldest: string | null; newest: string | null }>();
+  const pending = await d1.prepare(`SELECT COALESCE(SUM(status = 'pending'), 0) AS pending,
+    COALESCE(SUM(status = 'unavailable'), 0) AS unavailable FROM import_pending WHERE owner_id = ?`).bind(ownerId)
+    .first<{ pending: number; unavailable: number }>();
+  const total = Number(counts?.total ?? 0);
+  const archive = Number(counts?.archive ?? 0);
+  const capture = Number(counts?.capture ?? 0);
+  return {
+    totalStored: total,
+    fromApi: Number(counts?.api ?? 0),
+    fromImport: archive + capture,
+    fromArchive: archive,
+    fromCapture: capture,
+    pendingHydration: Number(pending?.pending ?? 0),
+    unavailable: Number(pending?.unavailable ?? 0),
+    xWindowLimit,
+    beyondXWindow: Math.max(0, total - xWindowLimit),
+    oldestPostAt: counts?.oldest ?? null,
+    newestPostAt: counts?.newest ?? null,
+  };
+}

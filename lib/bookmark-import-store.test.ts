@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { before, describe, it } from 'node:test';
+import {
+  applyImportRows,
+  ensureImportSchema,
+  finishImportRun,
+  listImportRuns,
+  listPendingHydration,
+  queuePendingHydration,
+  readBookmarkCoverage,
+  resolvePendingHydration,
+  startImportRun,
+} from './bookmark-import-store.ts';
+import type { ImportRow } from './manual-import.ts';
+import { createTestD1 } from './test-d1.ts';
+
+const d1 = createTestD1(join(mkdtempSync(join(tmpdir(), 'stimgraph-import-')), 'test.sqlite'));
+const NOW = 1_800_000_000_000;
+
+function legacyMigrations() {
+  return readdirSync('drizzle').filter((name) => name.endsWith('.sql') && name < '0012').sort();
+}
+
+async function live(ownerId: string) {
+  await d1.prepare('INSERT INTO x_sessions (id, owner_id, payload, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('session-' + ownerId, ownerId, 'sealed', NOW * 2, NOW, NOW).run();
+}
+
+function row(postId: string, over: Partial<ImportRow> = {}): ImportRow {
+  return { postId, authorId: 'handle:ada', authorUsername: 'ada', authorName: '@ada', text: 'post ' + postId,
+    entities: {}, metrics: {}, hashtags: [], source: 'archive', ...over };
+}
+
+async function stored(ownerId: string, postId: string) {
+  return d1.prepare('SELECT * FROM bookmarks WHERE owner_id = ? AND post_id = ?').bind(ownerId, postId).first<Record<string, unknown>>();
+}
+
+async function count(ownerId: string) {
+  const result = await d1.prepare('SELECT COUNT(*) AS n FROM bookmarks WHERE owner_id = ?').bind(ownerId).first<{ n: number }>();
+  return Number(result?.n);
+}
+
+async function run(ownerId: string, runId: string, rows: ImportRow[], startIndex = 0) {
+  await startImportRun(d1, { id: runId, ownerId, format: 'capture', label: null, total: rows.length, skipped: 0, now: NOW });
+  return applyImportRows(d1, { ownerId, runId, rows, startIndex, now: NOW });
+}
+
+describe('bookmark import storage', () => {
+  before(async () => {
+    for (const name of legacyMigrations()) await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
+    await live('legacy');
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, created_at,
+      entities_json, metrics_json, synced_at) VALUES ('legacy', 'l1', '1', 'old', 'Old', 'seen', NULL, '{}', '{}', 500)`).run();
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, created_at,
+      entities_json, metrics_json, synced_at) VALUES ('legacy', 'l2', '1', 'old', 'Old', 'unobserved', NULL, '{}', '{}', 900)`).run();
+    await d1.prepare("INSERT INTO bookmark_observations (owner_id, post_id, observed_at) VALUES ('legacy', 'l1', 100)").run();
+  });
+
+  it('upgrades a pre-import database in place and can run twice', async () => {
+    await ensureImportSchema(d1);
+    const first = await stored('legacy', 'l1');
+    assert.equal(first?.source, 'x_api');
+    assert.equal(first?.first_seen_at, 100);
+    assert.equal((await stored('legacy', 'l2'))?.first_seen_at, 900);
+    await d1.prepare("UPDATE bookmarks SET first_seen_at = 7 WHERE post_id = 'l1'").run();
+    await ensureImportSchema(d1);
+    await ensureImportSchema(d1);
+    assert.equal((await stored('legacy', 'l1'))?.first_seen_at, 7);
+    const tables = await d1.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'import_%' ORDER BY name").all<{ name: string }>();
+    assert.deepEqual(tables.results.map((entry) => entry.name), ['import_pending', 'import_runs']);
+    const columns = await d1.prepare("SELECT name FROM pragma_table_info('bookmarks')").all<{ name: string }>();
+    for (const name of ['source', 'first_seen_at', 'bookmarked_at']) {
+      assert.equal(columns.results.filter((column) => column.name === name).length, 1, name);
+    }
+  });
+
+  it('inserts imported rows and makes a repeat import a no-op', async () => {
+    await live('o1');
+    const rows = [row('1', { hashtags: ['Rust'], bookmarkedAt: 111 }), row('2', { source: 'capture' }), row('3')];
+    const first = await run('o1', 'run-1', rows);
+    assert.deepEqual([first.inserted, first.upgraded, first.unchanged], [3, 0, 0]);
+    assert.equal(await count('o1'), 3);
+    const before = [await stored('o1', '1'), await stored('o1', '2'), await stored('o1', '3')];
+    assert.equal(before[0]?.source, 'archive');
+    assert.equal(before[0]?.bookmarked_at, 111);
+    assert.equal(before[1]?.source, 'capture');
+    assert.equal(before[0]?.first_seen_at, NOW);
+    const topics = await d1.prepare("SELECT label FROM topics WHERE owner_id = 'o1'").all<{ label: string }>();
+    assert.deepEqual(topics.results.map((entry) => entry.label), ['Rust']);
+
+    const again = await run('o1', 'run-2', rows);
+    assert.deepEqual([again.inserted, again.upgraded, again.unchanged], [0, 0, 3]);
+    assert.equal(await count('o1'), 3);
+    assert.deepEqual([await stored('o1', '1'), await stored('o1', '2'), await stored('o1', '3')], before);
+    const observations = await d1.prepare("SELECT COUNT(*) AS n FROM bookmark_observations WHERE owner_id = 'o1'").first<{ n: number }>();
+    assert.equal(observations?.n, 0);
+  });
+
+  it('never downgrades or overwrites a richer x_api row', async () => {
+    await live('o2');
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, created_at, language,
+      entities_json, metrics_json, synced_at, source, first_seen_at) VALUES ('o2', '10', '42', 'grace', 'Grace Hopper', 'API text', '2024-01-01T00:00:00.000Z', 'en',
+      '{"urls":[1]}', '{"like_count":9}', 5, 'x_api', 5)`).run();
+    const before = await stored('o2', '10');
+    const result = await run('o2', 'run-3', [
+      row('10', { text: 'archive text', authorId: 'handle:other', authorName: '@other', source: 'archive', bookmarkedAt: 321 }),
+    ]);
+    assert.deepEqual([result.inserted, result.upgraded, result.unchanged], [0, 0, 1]);
+    const capture = await run('o2', 'run-4', [row('10', { text: 'capture text', source: 'capture' })]);
+    assert.deepEqual([capture.inserted, capture.upgraded, capture.unchanged], [0, 0, 1]);
+    const after = await stored('o2', '10');
+    assert.deepEqual({ ...after, bookmarked_at: null }, { ...before, bookmarked_at: null });
+    assert.equal(after?.text, 'API text');
+    assert.equal(after?.source, 'x_api');
+    assert.equal(after?.bookmarked_at, 321, 'a missing bookmark time may be filled in');
+    assert.equal(await count('o2'), 1);
+  });
+
+  it('upgrades toward richer sources and keeps first_seen_at', async () => {
+    await live('o3');
+    await run('o3', 'run-5', [row('20', { text: 'thin archive' })]);
+    const thin = await stored('o3', '20');
+    const toCapture = await applyImportRows(d1, { ownerId: 'o3', runId: 'run-5', now: NOW + 1000,
+      rows: [row('20', { text: 'capture text', source: 'capture', authorId: '7', authorUsername: 'amy', authorName: 'Amy' })] });
+    assert.deepEqual([toCapture.inserted, toCapture.upgraded, toCapture.unchanged], [0, 1, 0]);
+    const toApi = await applyImportRows(d1, { ownerId: 'o3', runId: 'run-5', now: NOW + 2000,
+      rows: [row('20', { text: 'api text', source: 'x_api', authorId: '7', authorUsername: 'amy', authorName: 'Amy' })] });
+    assert.deepEqual([toApi.inserted, toApi.upgraded, toApi.unchanged], [0, 1, 0]);
+    const back = await applyImportRows(d1, { ownerId: 'o3', runId: 'run-5', now: NOW + 3000,
+      rows: [row('20', { text: 'archive again', source: 'archive' })] });
+    assert.deepEqual([back.inserted, back.upgraded, back.unchanged], [0, 0, 1]);
+    const final = await stored('o3', '20');
+    assert.equal(final?.text, 'api text');
+    assert.equal(final?.source, 'x_api');
+    assert.equal(final?.first_seen_at, thin?.first_seen_at);
+    assert.equal(final?.author_id, '7');
+  });
+
+  it('records chunked progress and resumes from the saved cursor', async () => {
+    await live('o4');
+    const rows = Array.from({ length: 95 }, (_, index) => row(String(1000 + index)));
+    await startImportRun(d1, { id: 'run-6', ownerId: 'o4', format: 'archive', label: 'sample', total: rows.length, skipped: 2, now: NOW });
+    const head = await applyImportRows(d1, { ownerId: 'o4', runId: 'run-6', rows: rows.slice(0, 40), now: NOW });
+    assert.equal(head.processed, 40);
+    const midway = (await listImportRuns(d1, 'o4'))[0];
+    assert.deepEqual([midway.status, midway.processed, midway.inserted, midway.total, midway.skipped], ['running', 40, 40, 95, 2]);
+
+    const rest = await applyImportRows(d1, { ownerId: 'o4', runId: 'run-6', rows, startIndex: 40, now: NOW });
+    assert.equal(rest.processed, 95);
+    assert.equal(rest.inserted, 55);
+    await finishImportRun(d1, { id: 'run-6', ownerId: 'o4', status: 'complete', pending: 0, hydrated: 0, now: NOW + 5 });
+    const done = (await listImportRuns(d1, 'o4'))[0];
+    assert.deepEqual([done.status, done.processed, done.inserted, done.finishedAt, done.label], ['complete', 95, 95, NOW + 5, 'sample']);
+    assert.equal(await count('o4'), 95);
+  });
+
+  it('queues unhydrated ids once, skips ones already fetched from X, and reports coverage', async () => {
+    await live('o5');
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, created_at,
+      entities_json, metrics_json, synced_at, source, first_seen_at) VALUES ('o5', '1', '1', 'a', 'A', 't', '2025-03-01T00:00:00.000Z', '{}', '{}', 1, 'x_api', 1)`).run();
+    await run('o5', 'run-7', [row('2', { createdAt: '2020-01-01T00:00:00.000Z' }), row('3', { source: 'capture' })]);
+    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-7', postIds: ['1', '50', '51', '52'], now: NOW });
+    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-8', postIds: ['50', '51', '52'], now: NOW + 1 });
+    assert.deepEqual(await listPendingHydration(d1, 'o5', 10), ['50', '51', '52']);
+
+    await resolvePendingHydration(d1, { ownerId: 'o5', hydrated: ['50'], unavailable: ['51'], now: NOW + 2 });
+    assert.deepEqual(await listPendingHydration(d1, 'o5', 10), ['52']);
+
+    const coverage = await readBookmarkCoverage(d1, 'o5', 2);
+    assert.deepEqual(coverage, {
+      totalStored: 3, fromApi: 1, fromImport: 2, fromArchive: 1, fromCapture: 1, pendingHydration: 1, unavailable: 1,
+      xWindowLimit: 2, beyondXWindow: 1, oldestPostAt: '2020-01-01T00:00:00.000Z', newestPostAt: '2025-03-01T00:00:00.000Z',
+    });
+    const empty = await readBookmarkCoverage(d1, 'nobody', 800);
+    assert.equal(empty.totalStored, 0);
+    assert.equal(empty.beyondXWindow, 0);
+  });
+});

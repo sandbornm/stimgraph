@@ -25,6 +25,9 @@ export const bookmarks = sqliteTable(
     entitiesJson: text('entities_json').notNull().default('{}'),
     metricsJson: text('metrics_json').notNull().default('{}'),
     syncedAt: integer('synced_at').notNull(),
+    source: text('source').notNull().default('x_api'),
+    firstSeenAt: integer('first_seen_at'),
+    bookmarkedAt: integer('bookmarked_at'),
   },
   (table) => [
     primaryKey({ columns: [table.ownerId, table.postId] }),
@@ -213,6 +216,39 @@ export const bookmarkSyncState = sqliteTable('bookmark_sync_state', {
   continuation: text('continuation'),
   backfillCompletedAt: integer('backfill_completed_at'),
 });
+
+export const importRuns = sqliteTable('import_runs', {
+  id: text('id').primaryKey(),
+  ownerId: text('owner_id').notNull(),
+  format: text('format').notNull(),
+  label: text('label'),
+  status: text('status').notNull().default('running'),
+  total: integer('total').notNull().default(0),
+  processed: integer('processed').notNull().default(0),
+  inserted: integer('inserted').notNull().default(0),
+  upgraded: integer('upgraded').notNull().default(0),
+  unchanged: integer('unchanged').notNull().default(0),
+  skipped: integer('skipped').notNull().default(0),
+  pending: integer('pending').notNull().default(0),
+  hydrated: integer('hydrated').notNull().default(0),
+  error: text('error'),
+  startedAt: integer('started_at').notNull(),
+  finishedAt: integer('finished_at'),
+}, (table) => [index('idx_import_runs_owner_started').on(table.ownerId, table.startedAt)]);
+
+export const importPending = sqliteTable('import_pending', {
+  ownerId: text('owner_id').notNull(),
+  postId: text('post_id').notNull(),
+  status: text('status').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  lastError: text('last_error'),
+  runId: text('run_id').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.ownerId, table.postId] }),
+  index('idx_import_pending_owner_status').on(table.ownerId, table.status),
+]);
 
 export const backgroundHealth = sqliteTable('background_health', {
   id: integer('id').primaryKey(),

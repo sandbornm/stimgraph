@@ -1,4 +1,6 @@
 import { getD1 } from './index';
+import { BACKFILL_LIMIT } from '@/lib/background-policy';
+import { readBookmarkCoverage } from '@/lib/bookmark-import-store';
 
 export const ACTIVITY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS bookmark_observations (
@@ -39,6 +41,7 @@ export async function readActivity(ownerId: string, after: number, limit: number
     FROM bookmark_sync_state WHERE owner_id = ?`).bind(ownerId).first();
   const latest = await getD1().prepare('SELECT MAX(sequence) AS cursor FROM bookmark_observations WHERE owner_id = ?')
     .bind(ownerId).first<{ cursor: number | null }>();
+  const coverage = await readBookmarkCoverage(getD1(), ownerId, BACKFILL_LIMIT);
   return { events, nextCursor: events.at(-1)?.sequence ?? after, latestCursor: latest?.cursor ?? 0,
-    hasMore: result.results.length > limit, sync };
+    hasMore: result.results.length > limit, sync, coverage };
 }

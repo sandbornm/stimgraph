@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { UNKNOWN_AUTHOR_ID, needsAuthorHydration, parseImportPayload, postIdFromString } from './manual-import.ts';
+
+const BIG_ID = '1881234567890123456';
+
+describe('post id extraction', () => {
+  it('reads numeric ids and status urls from every host form', () => {
+    assert.deepEqual(postIdFromString(' 1234567890123456789 '), { postId: '1234567890123456789' });
+    assert.deepEqual(postIdFromString('https://x.com/ada_l/status/123?s=20'), { postId: '123', handle: 'ada_l' });
+    assert.deepEqual(postIdFromString('https://twitter.com/i/web/status/456'), { postId: '456', handle: undefined });
+    assert.deepEqual(postIdFromString('https://mobile.twitter.com/bob/statuses/789#x'), { postId: '789', handle: 'bob' });
+    assert.equal(postIdFromString('https://example.com/status/123'), null);
+    assert.equal(postIdFromString('not an id'), null);
+  });
+});
+
+describe('X archive bookmarks.js', () => {
+  const archive = `window.YTD.bookmarks.part0 = [
+    { "bookmark": { "tweetId": "${BIG_ID}", "fullText": "Notes on #Rust compilers", "expandedUrl": "https://twitter.com/i/web/status/${BIG_ID}" } },
+    { "bookmark": { "tweetId": 222, "fullText": "Short one", "expandedUrl": "https://twitter.com/ada/status/222" } },
+    { "bookmark": { "fullText": "no id at all" } }
+  ];`;
+
+  it('strips the window.YTD prefix and keeps archive provenance', () => {
+    const parsed = parseImportPayload(archive);
+    assert.equal(parsed.format, 'archive');
+    assert.equal(parsed.rows.length, 2);
+    assert.equal(parsed.skipped, 1);
+    assert.deepEqual(parsed.rows.map((row) => row.source), ['archive', 'archive']);
+    assert.equal(parsed.rows[0].postId, BIG_ID);
+    assert.deepEqual(parsed.rows[0].hashtags, ['Rust']);
+    assert.equal(parsed.rows[0].authorId, UNKNOWN_AUTHOR_ID);
+    assert.equal(needsAuthorHydration(parsed.rows[0]), true);
+  });
+
+  it('turns a handle found in the status url into a stable handle author id', () => {
+    const row = parseImportPayload(archive).rows[1];
+    assert.equal(row.authorId, 'handle:ada');
+    assert.equal(row.authorUsername, 'ada');
+    assert.equal(needsAuthorHydration(row), true);
+  });
+
+  it('accepts a bare json array of archive items and tolerates a bom', () => {
+    const parsed = parseImportPayload('\uFEFF[{"like":{"tweetId":"5","fullText":"liked text"}}]');
+    assert.equal(parsed.rows[0].postId, '5');
+    assert.equal(parsed.rows[0].source, 'archive');
+  });
+
+  it('reports invalid json after the prefix', () => {
+    const parsed = parseImportPayload('window.YTD.bookmarks.part0 = [{oops');
+    assert.equal(parsed.rows.length, 0);
+    assert.match(parsed.errors[0], /not valid JSON/);
+  });
+});
+
+describe('generic capture json', () => {
+  it('keeps unsafe integer ids exact', () => {
+    const parsed = parseImportPayload('[{"id": 1881234567890123456, "text": "big", "author_id": 77, "username": "ada"}]');
+    assert.equal(parsed.rows[0].postId, BIG_ID);
+    assert.equal(parsed.rows[0].authorId, '77');
+    assert.equal(parsed.rows[0].source, 'capture');
+  });
+
+  it('joins an X API style response with its included users', () => {
+    const parsed = parseImportPayload(JSON.stringify({
+      data: [{ id: '10', text: 'API shaped #tag', author_id: '99', created_at: '2024-05-01T10:00:00.000Z', lang: 'en',
+        entities: { hashtags: [{ tag: 'tag' }] }, public_metrics: { like_count: 3 } }],
+      includes: { users: [{ id: '99', username: 'grace', name: 'Grace H', profile_image_url: 'https://img.example/a.jpg' }] },
+    }));
+    const row = parsed.rows[0];
+    assert.equal(row.authorId, '99');
+    assert.equal(row.authorUsername, 'grace');
+    assert.equal(row.authorName, 'Grace H');
+    assert.equal(row.createdAt, '2024-05-01T10:00:00.000Z');
+    assert.deepEqual(row.metrics, { like_count: 3 });
+    assert.equal(needsAuthorHydration(row), false);
+  });
+
+  it('reads graphql style extension captures', () => {
+    const parsed = parseImportPayload(JSON.stringify([{
+      rest_id: '31',
+      legacy: { full_text: 'graphql text', created_at: 'Wed Oct 10 20:19:24 +0000 2018', user_id_str: '8', lang: 'en',
+        favorite_count: 4, entities: { hashtags: [{ text: 'ml' }] } },
+      core: { user_results: { result: { rest_id: '8', legacy: { screen_name: 'turing', name: 'Alan T' } } } },
+    }]));
+    const row = parsed.rows[0];
+    assert.equal(row.postId, '31');
+    assert.equal(row.authorUsername, 'turing');
+    assert.equal(row.createdAt, '2018-10-10T20:19:24.000Z');
+    assert.deepEqual(row.hashtags, ['ml']);
+    assert.deepEqual(row.metrics, { like_count: 4 });
+  });
+
+  it('records bookmark time from capture fields', () => {
+    const parsed = parseImportPayload('[{"id":"1","text":"t","username":"a","bookmarked_at":"2025-01-02T03:04:05Z"}]');
+    assert.equal(parsed.rows[0].bookmarkedAt, Date.parse('2025-01-02T03:04:05Z'));
+  });
+
+  it('parses ndjson and counts bad lines without failing the file', () => {
+    const parsed = parseImportPayload('{"id":"1","text":"one","username":"a"}\n{broken\n{"id":"2","text":"two","username":"b"}\n');
+    assert.deepEqual(parsed.rows.map((row) => row.postId), ['1', '2']);
+    assert.equal(parsed.skipped, 1);
+    assert.match(parsed.errors[0], /Line 2/);
+  });
+
+  it('collapses duplicate ids and prefers the row that has an author', () => {
+    const parsed = parseImportPayload('[{"id":"1","text":"thin"},{"id":"1","text":"rich","author_id":"5","username":"a"}]');
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.duplicates, 1);
+    assert.equal(parsed.rows[0].text, 'rich');
+  });
+
+  it('treats an object without text as an id to hydrate', () => {
+    const parsed = parseImportPayload('[{"id":"1"},{"url":"https://x.com/a/status/2"}]');
+    assert.deepEqual(parsed.idsOnly, ['1', '2']);
+    assert.equal(parsed.rows.length, 0);
+  });
+});
+
+describe('url and id lists', () => {
+  it('parses mixed lines, commas and comments', () => {
+    const parsed = parseImportPayload('# my list\nhttps://x.com/a/status/11\n22, 33\nhttps://twitter.com/b/status/11\nnope\n');
+    assert.equal(parsed.format, 'ids');
+    assert.deepEqual(parsed.idsOnly, ['11', '22', '33']);
+    assert.equal(parsed.duplicates, 1);
+    assert.equal(parsed.skipped, 1);
+  });
+
+  it('parses a json array of ids and urls as an id list', () => {
+    const parsed = parseImportPayload('["https://x.com/a/status/5", 6, "7"]');
+    assert.equal(parsed.format, 'ids');
+    assert.deepEqual(parsed.idsOnly, ['5', '6', '7']);
+  });
+
+  it('rejects an empty import', () => {
+    const parsed = parseImportPayload('  \n');
+    assert.equal(parsed.rows.length + parsed.idsOnly.length, 0);
+    assert.match(parsed.errors[0], /empty/);
+  });
+});

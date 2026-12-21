@@ -1,0 +1,120 @@
+import type { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
+import { filterNonApiIds, loadImportOverview, loadPendingHydrationIds, runBookmarkImport } from '@/db/bookmark-import';
+import { withLiveOwner } from '@/lib/live-owner-bind';
+import {
+  MAX_IMPORT_BYTES,
+  needsAuthorHydration,
+  parseImportPayload,
+  type ImportRow,
+  type ParsedImport,
+} from '@/lib/manual-import';
+import { resolveOwnerId } from '@/lib/owner-request';
+import { getActiveXSession, withRenewedSession } from '@/lib/x-auth-server';
+import { hydratePosts } from '@/lib/x-posts';
+
+export const dynamic = 'force-dynamic';
+
+const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Tailscale-User-Login' };
+const MAX_HYDRATE_PER_REQUEST = 500;
+const RUN_ID = /^[0-9a-f-]{36}$/;
+
+function cleanLabel(value: string | null) {
+  const label = (value ?? '').replace(/[^\p{L}\p{N} ._@-]/gu, '').trim().slice(0, 80);
+  return label || null;
+}
+
+function emptyParsed(): ParsedImport {
+  return { format: 'ids', rows: [], idsOnly: [], skipped: 0, duplicates: 0, errors: [] };
+}
+
+export async function GET(request: NextRequest) {
+  const ownerId = await resolveOwnerId(request);
+  if (!ownerId) return NextResponse.json({ error: 'An authenticated owner is required.' }, { status: 401, headers });
+  return NextResponse.json(await loadImportOverview(ownerId), { headers });
+}
+
+export async function POST(request: NextRequest) {
+  const ownerId = await resolveOwnerId(request);
+  if (!ownerId) return NextResponse.json({ error: 'An authenticated owner is required.' }, { status: 401, headers });
+
+  const params = request.nextUrl.searchParams;
+  const hydrateMode = params.get('hydrate') === 'off' ? 'off' : params.get('hydrate') === 'only' ? 'only' : 'auto';
+  const resumeParam = params.get('resume');
+  if (resumeParam && !RUN_ID.test(resumeParam)) {
+    return NextResponse.json({ error: 'resume must be an import run id.' }, { status: 400, headers });
+  }
+  if (Number(request.headers.get('content-length') ?? '0') > MAX_IMPORT_BYTES) {
+    return NextResponse.json({ error: 'The import is larger than 16 MB.' }, { status: 413, headers });
+  }
+  const text = await request.text();
+  if (text.length > MAX_IMPORT_BYTES) {
+    return NextResponse.json({ error: 'The import is larger than 16 MB.' }, { status: 413, headers });
+  }
+
+  const parsed = hydrateMode === 'only' && !text.trim() ? emptyParsed() : parseImportPayload(text);
+  const received = parsed.rows.length + parsed.idsOnly.length;
+  if (received === 0 && hydrateMode !== 'only') {
+    return NextResponse.json({ error: 'No bookmarks found in the import.', skipped: parsed.skipped, details: parsed.errors },
+      { status: 400, headers });
+  }
+
+  const active = hydrateMode === 'off' ? null : await getActiveXSession(request);
+  const session = active && active.session.profile.id === ownerId ? active.session : null;
+
+  const wantsAuthor = parsed.rows.filter(needsAuthorHydration).map((row) => row.postId);
+  const fromPayload = await filterNonApiIds(ownerId, [...parsed.idsOnly, ...wantsAuthor]);
+  const carried = hydrateMode === 'off' ? [] : await loadPendingHydrationIds(ownerId, MAX_HYDRATE_PER_REQUEST);
+  const candidates = [...new Set([...fromPayload, ...carried])];
+  const attempt = session ? candidates.slice(0, MAX_HYDRATE_PER_REQUEST) : [];
+
+  const hydration = attempt.length && session
+    ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
+    : { rows: [] as ImportRow[], missing: [] as string[], remaining: [] as string[], error: undefined as string | undefined };
+  const hydratedIds = hydration.rows.map((row) => row.postId);
+  const hydratedSet = new Set(hydratedIds);
+
+  const merged = new Map<string, ImportRow>(parsed.rows.map((row) => [row.postId, row]));
+  for (const row of hydration.rows) merged.set(row.postId, row);
+  const queueIds = fromPayload.filter((postId) => !hydratedSet.has(postId));
+
+  const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
+    ownerId,
+    format: parsed.format,
+    label: cleanLabel(params.get('label')),
+    rows: [...merged.values()],
+    skipped: parsed.skipped,
+    queueIds,
+    hydratedIds,
+    unavailableIds: hydration.missing,
+    resumeRunId: resumeParam ?? undefined,
+  }));
+  if (!outcome.live) return NextResponse.json({ error: outcome.error }, { status: 401, headers });
+  const result = outcome.value;
+  const overview = await loadImportOverview(ownerId);
+  const body = {
+    runId: result.runId,
+    status: result.status,
+    error: result.error,
+    format: parsed.format,
+    received,
+    inserted: result.inserted,
+    upgraded: result.upgraded,
+    unchanged: result.unchanged,
+    skipped: parsed.skipped,
+    duplicates: parsed.duplicates,
+    resumedFrom: result.resumedFrom,
+    hydration: {
+      available: Boolean(session),
+      attempted: attempt.length,
+      hydrated: hydratedIds.length,
+      unavailable: hydration.missing.length,
+      remaining: Math.max(0, candidates.length - attempt.length) + hydration.remaining.length,
+      error: hydration.error,
+    },
+    coverage: overview.coverage,
+    details: parsed.errors,
+  };
+  const response = NextResponse.json(body, { status: result.status === 'complete' ? 200 : 500, headers });
+  return active && session ? withRenewedSession(response, request, active.renewedCookie) : response;
+}
