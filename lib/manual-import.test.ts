@@ -138,4 +138,10 @@ describe('url and id lists', () => {
     assert.equal(parsed.rows.length + parsed.idsOnly.length, 0);
     assert.match(parsed.errors[0], /empty/);
   });
+
+  it('keeps the bookmark time of an archive record that has no text', () => {
+    const parsed = parseImportPayload('window.YTD.bookmark.part0 = [{"bookmark":{"tweetId":"1234567890123456789","bookmarkedAt":"2024-05-01T00:00:00.000Z"}}]');
+    assert.deepEqual(parsed.idsOnly, ['1234567890123456789']);
+    assert.deepEqual(parsed.idTimes, { '1234567890123456789': Date.parse('2024-05-01T00:00:00.000Z') });
+  });
 });

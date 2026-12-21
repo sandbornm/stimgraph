@@ -4,7 +4,7 @@ import { ACTIVITY_SCHEMA } from './activity';
 import { visibleBookmarksSql, visibleBookmarkTopicsSql } from './agent-bookmark-queries';
 import { JEV_SCHEMA } from './jev-schema';
 import { withOwnerWork } from '@/lib/owner-work';
-import { ensureImportSchema, hashtagTopicId as topicId } from '@/lib/bookmark-import-store';
+import { ensureImportSchema, existingForSync, hashtagTopicId as topicId } from '@/lib/bookmark-import-store';
 import { parseCapsule, type GraphCapsule } from '@/lib/capsule';
 import type { FeedProbe } from '@/lib/rss-probe';
 import { hostFromUrl, urlsFromBookmark } from '@/lib/rss-probe';
@@ -422,23 +422,9 @@ export async function ownerIsLive(ownerId: string) {
 }
 
 async function existingBookmarkIds(ownerId: string, postIds: string[]) {
-  if (postIds.length === 0) return { found: new Set<string>(), imported: new Set<string>() };
+  if (postIds.length === 0) return { found: new Set<string>(), needsObservation: new Set<string>() };
   await ensureSchema();
-  const d1 = getD1();
-  const found = new Set<string>();
-  const imported = new Set<string>();
-  for (let index = 0; index < postIds.length; index += 80) {
-    const slice = postIds.slice(index, index + 80);
-    const placeholders = slice.map(() => '?').join(',');
-    const result = await d1.prepare(
-      `SELECT post_id, source FROM bookmarks WHERE owner_id = ? AND post_id IN (${placeholders})`,
-    ).bind(ownerId, ...slice).all<{ post_id: string; source: string }>();
-    for (const row of result.results) {
-      found.add(row.post_id);
-      if (row.source !== 'x_api') imported.add(row.post_id);
-    }
-  }
-  return { found, imported };
+  return existingForSync(getD1(), ownerId, postIds);
 }
 
 export async function storeBookmarks({
@@ -456,8 +442,10 @@ export async function storeBookmarks({
   const d1 = getD1();
   const now = Date.now();
   const existing = await existingBookmarkIds(owner.id, bookmarks.map((bookmark) => bookmark.postId));
-  const insertedIds = bookmarks.filter((bookmark) => !existing.found.has(bookmark.postId)).map((bookmark) => bookmark.postId);
-  if (skipUnchanged && insertedIds.length === 0 && existing.imported.size === 0) {
+  const insertedIds = bookmarks
+    .filter((bookmark) => !existing.found.has(bookmark.postId) || existing.needsObservation.has(bookmark.postId))
+    .map((bookmark) => bookmark.postId);
+  if (skipUnchanged && insertedIds.length === 0) {
     return { stored: bookmarks.length, inserted: 0, insertedIds };
   }
   const statements: D1PreparedStatement[] = [

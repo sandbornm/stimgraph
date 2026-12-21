@@ -16,7 +16,8 @@ export type BookmarkImportInput = {
   rows: ImportRow[];
   hydratedRows: ImportRow[];
   skipped: number;
-  queueIds: string[];
+  idsOnly: string[];
+  queue: Array<{ postId: string; bookmarkedAt?: number }>;
   unavailableIds: string[];
   resumeRunId?: string;
 };
@@ -32,17 +33,29 @@ export type BookmarkImportOutcome = {
   resumedFrom: number;
 };
 
+async function fingerprintOf(rows: ImportRow[], idsOnly: string[]) {
+  const bytes = new TextEncoder().encode(JSON.stringify([rows.map((row) => [row.postId, row.source, row.text]), idsOnly]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function runImport(d1: D1Database, input: BookmarkImportInput): Promise<BookmarkImportOutcome> {
   const now = Date.now();
   const previous = input.resumeRunId ? await loadImportRun(d1, input.ownerId, input.resumeRunId) : null;
-  const resumable = previous && previous.status !== 'complete' && previous.total === input.rows.length;
-  const runId = resumable ? previous.id : crypto.randomUUID();
-  const startIndex = resumable ? previous.processed : 0;
+  const fingerprint = await fingerprintOf(input.rows, input.idsOnly);
+  const unfinished = previous && previous.status !== 'complete' ? previous : null;
+  if (unfinished && unfinished.fingerprint !== fingerprint) {
+    return { runId: unfinished.id, status: 'failed', error: 'resume_mismatch', inserted: 0, upgraded: 0, unchanged: 0,
+      processed: unfinished.processed, resumedFrom: unfinished.processed };
+  }
+  const resumable = unfinished;
+  const runId = resumable ? resumable.id : crypto.randomUUID();
+  const startIndex = resumable ? resumable.processed : 0;
   if (resumable) await reopenImportRun(d1, input.ownerId, runId);
   else await startImportRun(d1, { id: runId, ownerId: input.ownerId, format: input.format, label: input.label,
-    total: input.rows.length, skipped: input.skipped, now });
+    total: input.rows.length, skipped: input.skipped, fingerprint, now });
   try {
-    await queuePendingHydration(d1, { ownerId: input.ownerId, runId, postIds: input.queueIds, now });
+    await queuePendingHydration(d1, { ownerId: input.ownerId, runId, items: input.queue, now });
     const applied = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: input.rows, startIndex, now });
     const bookmarkedAt = new Map(input.rows.flatMap((row) => row.bookmarkedAt === undefined ? [] : [[row.postId, row.bookmarkedAt] as const]));
     const hydratedRows = input.hydratedRows.map((row) => row.bookmarkedAt === undefined && bookmarkedAt.has(row.postId)
@@ -53,7 +66,7 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
     await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, now });
     const hydratedSet = new Set(hydratedIds);
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
-      pending: input.queueIds.filter((postId) => !hydratedSet.has(postId)).length, hydrated: hydratedIds.length, now: Date.now() });
+      pending: input.queue.filter((item) => !hydratedSet.has(item.postId)).length, hydrated: hydratedIds.length, now: Date.now() });
     return { runId, status: 'complete', inserted: applied.inserted + hydrated.inserted, upgraded: applied.upgraded + hydrated.upgraded,
       unchanged: applied.unchanged + hydrated.unchanged, processed: applied.processed, resumedFrom: startIndex };
   } catch (error) {

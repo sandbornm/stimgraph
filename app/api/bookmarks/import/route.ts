@@ -26,7 +26,7 @@ function cleanLabel(value: string | null) {
 }
 
 function emptyParsed(): ParsedImport {
-  return { format: 'ids', rows: [], idsOnly: [], skipped: 0, duplicates: 0, errors: [] };
+  return { format: 'ids', rows: [], idsOnly: [], idTimes: {}, skipped: 0, duplicates: 0, errors: [] };
 }
 
 export async function GET(request: NextRequest) {
@@ -78,12 +78,17 @@ export async function POST(request: NextRequest) {
     rows: parsed.rows,
     hydratedRows: hydration.rows,
     skipped: parsed.skipped,
-    queueIds: fromPayload,
+    idsOnly: parsed.idsOnly,
+    queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: parsed.idTimes[postId] })),
     unavailableIds: hydration.missing,
     resumeRunId: resumeParam ?? undefined,
   }));
   if (!outcome.live) return NextResponse.json({ error: outcome.error }, { status: 401, headers });
   const result = outcome.value;
+  if (result.error === 'resume_mismatch') {
+    return NextResponse.json({ error: 'This upload differs from the run being resumed. Send the original file or start a new import.', runId: result.runId },
+      { status: 409, headers });
+  }
   const overview = await loadImportOverview(ownerId);
   const body = {
     runId: result.runId,

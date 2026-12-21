@@ -162,8 +162,8 @@ describe('bookmark import storage', () => {
     await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, created_at,
       entities_json, metrics_json, synced_at, source, first_seen_at) VALUES ('o5', '1', '1', 'a', 'A', 't', '2025-03-01T00:00:00.000Z', '{}', '{}', 1, 'x_api', 1)`).run();
     await run('o5', 'run-7', [row('2', { createdAt: '2020-01-01T00:00:00.000Z' }), row('3', { source: 'capture' })]);
-    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-7', postIds: ['1', '50', '51', '52'], now: NOW });
-    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-8', postIds: ['50', '51', '52'], now: NOW + 1 });
+    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-7', items: ['1', '50', '51', '52'].map((postId) => ({ postId })), now: NOW });
+    await queuePendingHydration(d1, { ownerId: 'o5', runId: 'run-8', items: ['50', '51', '52'].map((postId) => ({ postId })), now: NOW + 1 });
     assert.deepEqual(await listPendingHydration(d1, 'o5', 10), ['50', '51', '52']);
 
     await resolvePendingHydration(d1, { ownerId: 'o5', hydrated: ['50'], unavailable: ['51'], now: NOW + 2 });

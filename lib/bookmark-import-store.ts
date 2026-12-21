@@ -9,6 +9,7 @@ export const IMPORT_SCHEMA_STATEMENTS = [
     owner_id TEXT NOT NULL,
     format TEXT NOT NULL,
     label TEXT,
+    fingerprint TEXT,
     status TEXT NOT NULL DEFAULT 'running',
     total INTEGER NOT NULL DEFAULT 0,
     processed INTEGER NOT NULL DEFAULT 0,
@@ -29,6 +30,7 @@ export const IMPORT_SCHEMA_STATEMENTS = [
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
+    bookmarked_at INTEGER,
     run_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -88,15 +90,16 @@ export type ImportRunSnapshot = ImportCounts & {
 
 export async function startImportRun(d1: D1Database, input: {
   id: string; ownerId: string; format: string; label: string | null; total: number; skipped: number; now: number;
+  fingerprint?: string | null;
 }) {
-  await d1.prepare(`INSERT INTO import_runs (id, owner_id, format, label, status, total, skipped, started_at)
-    VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`)
-    .bind(input.id, input.ownerId, input.format, input.label, input.total, input.skipped, input.now).run();
+  await d1.prepare(`INSERT INTO import_runs (id, owner_id, format, label, fingerprint, status, total, skipped, started_at)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)`)
+    .bind(input.id, input.ownerId, input.format, input.label, input.fingerprint ?? null, input.total, input.skipped, input.now).run();
 }
 
 export async function loadImportRun(d1: D1Database, ownerId: string, runId: string) {
-  return d1.prepare('SELECT id, status, processed, total FROM import_runs WHERE owner_id = ? AND id = ?')
-    .bind(ownerId, runId).first<{ id: string; status: string; processed: number; total: number }>();
+  return d1.prepare('SELECT id, status, processed, total, fingerprint FROM import_runs WHERE owner_id = ? AND id = ?')
+    .bind(ownerId, runId).first<{ id: string; status: string; processed: number; total: number; fingerprint: string | null }>();
 }
 
 export async function reopenImportRun(d1: D1Database, ownerId: string, runId: string) {
@@ -201,15 +204,15 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
 }
 
 export async function queuePendingHydration(d1: D1Database, input: {
-  ownerId: string; runId: string; postIds: string[]; now: number;
+  ownerId: string; runId: string; items: Array<{ postId: string; bookmarkedAt?: number }>; now: number;
 }) {
-  for (let index = 0; index < input.postIds.length; index += IMPORT_CHUNK_ROWS) {
-    const statements = input.postIds.slice(index, index + IMPORT_CHUNK_ROWS).map((postId) => d1.prepare(
-      `INSERT INTO import_pending (owner_id, post_id, status, run_id, created_at, updated_at)
-      SELECT ?, ?, 'pending', ?, ?, ?
+  for (let index = 0; index < input.items.length; index += IMPORT_CHUNK_ROWS) {
+    const statements = input.items.slice(index, index + IMPORT_CHUNK_ROWS).map((item) => d1.prepare(
+      `INSERT INTO import_pending (owner_id, post_id, status, bookmarked_at, run_id, created_at, updated_at)
+      SELECT ?, ?, 'pending', ?, ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM bookmarks WHERE owner_id = ? AND post_id = ? AND source = 'x_api')
-      ON CONFLICT(owner_id, post_id) DO NOTHING`,
-    ).bind(input.ownerId, postId, input.runId, input.now, input.now, input.ownerId, postId));
+      ON CONFLICT(owner_id, post_id) DO UPDATE SET bookmarked_at = COALESCE(import_pending.bookmarked_at, excluded.bookmarked_at)`,
+    ).bind(input.ownerId, item.postId, item.bookmarkedAt ?? null, input.runId, input.now, input.now, input.ownerId, item.postId));
     if (statements.length) await d1.batch(statements);
   }
 }
@@ -219,6 +222,9 @@ export async function resolvePendingHydration(d1: D1Database, input: {
 }) {
   const statements: D1PreparedStatement[] = [];
   for (const postId of input.hydrated) {
+    statements.push(d1.prepare(`UPDATE bookmarks SET bookmarked_at = (SELECT p.bookmarked_at FROM import_pending p
+      WHERE p.owner_id = bookmarks.owner_id AND p.post_id = bookmarks.post_id)
+      WHERE owner_id = ? AND post_id = ? AND bookmarked_at IS NULL`).bind(input.ownerId, postId));
     statements.push(d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(input.ownerId, postId));
   }
   for (const postId of input.unavailable) {
@@ -230,6 +236,24 @@ export async function resolvePendingHydration(d1: D1Database, input: {
   for (let index = 0; index < statements.length; index += IMPORT_CHUNK_ROWS) {
     await d1.batch(statements.slice(index, index + IMPORT_CHUNK_ROWS));
   }
+}
+
+export async function existingForSync(d1: D1Database, ownerId: string, postIds: string[]) {
+  const found = new Set<string>();
+  const needsObservation = new Set<string>();
+  for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
+    const slice = postIds.slice(index, index + PLACEHOLDER_BATCH);
+    const result = await d1.prepare(
+      `SELECT b.post_id, b.source, EXISTS (SELECT 1 FROM bookmark_observations o
+        WHERE o.owner_id = b.owner_id AND o.post_id = b.post_id) AS observed
+      FROM bookmarks b WHERE b.owner_id = ? AND b.post_id IN (${slice.map(() => '?').join(',')})`,
+    ).bind(ownerId, ...slice).all<{ post_id: string; source: string; observed: number }>();
+    for (const row of result.results) {
+      found.add(row.post_id);
+      if (row.source !== 'x_api' || !row.observed) needsObservation.add(row.post_id);
+    }
+  }
+  return { found, needsObservation };
 }
 
 export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {

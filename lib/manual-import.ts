@@ -29,6 +29,7 @@ export type ParsedImport = {
   format: ImportFormat;
   rows: ImportRow[];
   idsOnly: string[];
+  idTimes: Record<string, number>;
   skipped: number;
   duplicates: number;
   errors: string[];
@@ -159,8 +160,13 @@ type NormalizeContext = { users: Map<string, Obj>; fallbackSource: ImportSource 
 
 export type NormalizedItem =
   | { kind: 'row'; row: ImportRow }
-  | { kind: 'id'; postId: string }
+  | { kind: 'id'; postId: string; bookmarkedAt?: number }
   | { kind: 'invalid'; reason: string };
+
+function bookmarkedAtOf(post: Obj, raw: Obj) {
+  return normalizeMillis(post.bookmarked_at ?? post.bookmarkedAt ?? post.saved_at ?? post.savedAt
+    ?? raw.bookmarked_at ?? raw.bookmarkedAt);
+}
 
 export function normalizeItem(raw: Json, context: NormalizeContext): NormalizedItem {
   if (typeof raw === 'string' || typeof raw === 'number') {
@@ -178,7 +184,7 @@ export function normalizeItem(raw: Json, context: NormalizeContext): NormalizedI
   if (!postId) return { kind: 'invalid', reason: 'missing post ID' };
 
   const text = (firstString(post, TEXT_KEYS) ?? firstString(legacy, TEXT_KEYS) ?? '').slice(0, MAX_TEXT_LENGTH);
-  if (!text) return { kind: 'id', postId };
+  if (!text) return { kind: 'id', postId, bookmarkedAt: bookmarkedAtOf(post, raw) };
 
   const rawAuthorId = firstString(post, ['author_id', 'authorId', 'user_id', 'user_id_str']) ?? firstString(legacy, ['user_id_str']);
   const userObject = asObject(post.user) ?? asObject(post.author)
@@ -215,8 +221,7 @@ export function normalizeItem(raw: Json, context: NormalizeContext): NormalizedI
       metrics: metricsFrom(post, legacy),
       hashtags: hashtagsFrom(entities, text),
       source: wrapped ? 'archive' : context.fallbackSource,
-      bookmarkedAt: normalizeMillis(post.bookmarked_at ?? post.bookmarkedAt ?? post.saved_at ?? post.savedAt
-        ?? raw.bookmarked_at ?? raw.bookmarkedAt),
+      bookmarkedAt: bookmarkedAtOf(post, raw),
     },
   };
 }
@@ -246,7 +251,7 @@ function listFrom(root: Json): Json[] | null {
 }
 
 function emptyResult(format: ImportFormat): ParsedImport {
-  return { format, rows: [], idsOnly: [], skipped: 0, duplicates: 0, errors: [] };
+  return { format, rows: [], idsOnly: [], idTimes: {}, skipped: 0, duplicates: 0, errors: [] };
 }
 
 function collect(items: Json[], format: ImportFormat, context: NormalizeContext, result: ParsedImport) {
@@ -262,6 +267,7 @@ function collect(items: Json[], format: ImportFormat, context: NormalizeContext,
     if (normalized.kind === 'id') {
       if (ids.has(normalized.postId) || rows.has(normalized.postId)) result.duplicates += 1;
       ids.add(normalized.postId);
+      if (normalized.bookmarkedAt !== undefined && result.idTimes[normalized.postId] === undefined) result.idTimes[normalized.postId] = normalized.bookmarkedAt;
       return;
     }
     const existing = rows.get(normalized.row.postId);

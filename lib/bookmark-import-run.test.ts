@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { runImport } from './bookmark-import-run.ts';
-import { listPendingHydration, readBookmarkCoverage, applyImportRows, startImportRun } from './bookmark-import-store.ts';
+import { applyImportRows, existingForSync, listPendingHydration, readBookmarkCoverage, startImportRun } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { createTestD1 } from './test-d1.ts';
 
@@ -47,20 +47,24 @@ async function stored(ownerId: string, postId: string) {
     .first<{ source: string; bookmarked_at: number | null }>();
 }
 
-const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[] };
+const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[], idsOnly: [] as string[] };
+
+function queued(ids: string[]) {
+  return ids.map((postId) => ({ postId }));
+}
 
 describe('runImport', () => {
   before(async () => {
     for (const name of readdirSync('drizzle').filter((entry) => entry.endsWith('.sql')).sort()) {
       await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
     }
-    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept']) await live(owner);
+    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept', 'mismatch', 'textless', 'sync']) await live(owner);
   });
 
   it('loses no id when a write fails after the first chunk of a hydrated id list', async () => {
     const ids = Array.from({ length: 130 }, (_, index) => String(700001 + index));
     const queueBatches = Math.ceil(ids.length / QUEUE_BATCH);
-    const failed = await runImport(failingAfter(queueBatches + 1), { ...base, ownerId: 'ids', rows: [], hydratedRows: ids.map(hydrated), queueIds: ids });
+    const failed = await runImport(failingAfter(queueBatches + 1), { ...base, ownerId: 'ids', rows: [], hydratedRows: ids.map(hydrated), queue: queued(ids) });
     assert.equal(failed.status, 'failed');
     const done = await count('ids');
     assert.equal(done, QUEUE_BATCH);
@@ -68,22 +72,22 @@ describe('runImport', () => {
     assert.equal(done + pending.length, ids.length);
 
     const left = ids.filter((postId) => pending.includes(postId));
-    const retry = await runImport(d1, { ...base, ownerId: 'ids', rows: [], hydratedRows: left.map(hydrated), queueIds: left });
+    const retry = await runImport(d1, { ...base, ownerId: 'ids', rows: [], hydratedRows: left.map(hydrated), queue: queued(left) });
     assert.equal(retry.status, 'complete');
     assert.equal(await count('ids'), ids.length);
     assert.deepEqual(await listPendingHydration(d1, 'ids', 1000), []);
-    const queued = await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE owner_id = 'ids'").first<{ n: number }>();
-    assert.equal(Number(queued?.n), 0);
+    const leftover = await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE owner_id = 'ids'").first<{ n: number }>();
+    assert.equal(Number(leftover?.n), 0);
   });
 
   it('resumes from the saved cursor even when a retry hydrates a different set', async () => {
     const rows = Array.from({ length: 100 }, (_, index) => row(String(800001 + index)));
     const queueBatches = Math.ceil(rows.length / QUEUE_BATCH);
-    const failed = await runImport(failingAfter(queueBatches + 1), { ...base, ownerId: 'cursor', rows, hydratedRows: rows.slice(0, 10).map((entry) => hydrated(entry.postId)), queueIds: rows.map((entry) => entry.postId) });
+    const failed = await runImport(failingAfter(queueBatches + 1), { ...base, ownerId: 'cursor', rows, hydratedRows: rows.slice(0, 10).map((entry) => hydrated(entry.postId)), queue: queued(rows.map((entry) => entry.postId)) });
     assert.equal(failed.status, 'failed');
     assert.equal(await count('cursor'), QUEUE_BATCH);
     const resumed = await runImport(d1, { ...base, ownerId: 'cursor', rows, hydratedRows: rows.slice(60, 100).map((entry) => hydrated(entry.postId)),
-      queueIds: rows.map((entry) => entry.postId), resumeRunId: failed.runId });
+      queue: queued(rows.map((entry) => entry.postId)), resumeRunId: failed.runId });
     assert.equal(resumed.status, 'complete');
     assert.equal(resumed.runId, failed.runId);
     assert.equal(resumed.resumedFrom, QUEUE_BATCH);
@@ -94,20 +98,49 @@ describe('runImport', () => {
 
   it('keeps the imported bookmark time when hydration replaces the capture, online and offline', async () => {
     const captured = row('810001', { bookmarkedAt: 1234 });
-    await runImport(d1, { ...base, ownerId: 'online', rows: [captured], hydratedRows: [hydrated('810001')], queueIds: ['810001'] });
+    await runImport(d1, { ...base, ownerId: 'online', rows: [captured], hydratedRows: [hydrated('810001')], queue: queued(['810001']) });
     assert.deepEqual({ ...(await stored('online', '810001')) }, { source: 'x_api', bookmarked_at: 1234 });
 
-    await runImport(d1, { ...base, ownerId: 'offline', rows: [captured], hydratedRows: [], queueIds: ['810001'] });
+    await runImport(d1, { ...base, ownerId: 'offline', rows: [captured], hydratedRows: [], queue: queued(['810001']) });
     assert.deepEqual({ ...(await stored('offline', '810001')) }, { source: 'capture', bookmarked_at: 1234 });
     assert.deepEqual(await listPendingHydration(d1, 'offline', 10), ['810001']);
   });
 
   it('stops reporting an id as pending once an X sync has stored it', async () => {
-    await runImport(d1, { ...base, ownerId: 'swept', rows: [], hydratedRows: [], queueIds: ['820001', '820002'] });
+    await runImport(d1, { ...base, ownerId: 'swept', rows: [], hydratedRows: [], queue: queued(['820001', '820002']) });
     assert.deepEqual(await listPendingHydration(d1, 'swept', 10), ['820001', '820002']);
     await startImportRun(d1, { id: 'sync-run', ownerId: 'swept', format: 'capture', label: null, total: 1, skipped: 0, now: NOW });
     await applyImportRows(d1, { ownerId: 'swept', runId: 'sync-run', rows: [hydrated('820001')], now: NOW, trackCursor: false });
     assert.deepEqual(await listPendingHydration(d1, 'swept', 10), ['820002']);
     assert.equal((await readBookmarkCoverage(d1, 'swept', 800)).pendingHydration, 1);
+  });
+
+  it('rejects a resume whose upload differs from the interrupted run and skips nothing', async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => row(String(830001 + index)));
+    const failed = await runImport(failingAfter(1), { ...base, ownerId: 'mismatch', rows, hydratedRows: [], queue: [] });
+    assert.equal(failed.status, 'failed');
+    assert.equal(await count('mismatch'), QUEUE_BATCH);
+    const reordered = [...rows].reverse();
+    const rejected = await runImport(d1, { ...base, ownerId: 'mismatch', rows: reordered, hydratedRows: [], queue: [], resumeRunId: failed.runId });
+    assert.equal(rejected.error, 'resume_mismatch');
+    assert.equal(await count('mismatch'), QUEUE_BATCH);
+    const original = await runImport(d1, { ...base, ownerId: 'mismatch', rows, hydratedRows: [], queue: [], resumeRunId: failed.runId });
+    assert.equal(original.status, 'complete');
+    assert.equal(await count('mismatch'), 100);
+  });
+
+  it('keeps the bookmark time of a textless record through the pending queue', async () => {
+    await runImport(d1, { ...base, ownerId: 'textless', rows: [], hydratedRows: [], idsOnly: ['840001'], queue: [{ postId: '840001', bookmarkedAt: 5555 }] });
+    await runImport(d1, { ...base, ownerId: 'textless', rows: [], hydratedRows: [hydrated('840001')], queue: [] });
+    assert.deepEqual({ ...(await stored('textless', '840001')) }, { source: 'x_api', bookmarked_at: 5555 });
+    assert.equal(Number((await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE owner_id = 'textless'").first<{ n: number }>())?.n), 0);
+  });
+
+  it('asks the X sync to observe imported, hydrated, and unobserved rows but not observed API rows', async () => {
+    await runImport(d1, { ...base, ownerId: 'sync', rows: [row('850001')], hydratedRows: [hydrated('850002'), hydrated('850003')], queue: [] });
+    await d1.prepare("INSERT INTO bookmark_observations (owner_id, post_id, observed_at) VALUES ('sync', '850003', 1)").run();
+    const result = await existingForSync(d1, 'sync', ['850001', '850002', '850003', '850004']);
+    assert.deepEqual([...result.found].sort(), ['850001', '850002', '850003']);
+    assert.deepEqual([...result.needsObservation].sort(), ['850001', '850002']);
   });
 });
