@@ -9,6 +9,7 @@ import {
   type ImportRow,
   type ParsedImport,
 } from '@/lib/manual-import';
+import { readTextWithinLimit } from '@/lib/read-limited-body';
 import { resolveOwnerId } from '@/lib/owner-request';
 import { getActiveXSession, withRenewedSession } from '@/lib/x-auth-server';
 import { hydratePosts } from '@/lib/x-posts';
@@ -44,11 +45,8 @@ export async function POST(request: NextRequest) {
   if (resumeParam && !RUN_ID.test(resumeParam)) {
     return NextResponse.json({ error: 'resume must be an import run id.' }, { status: 400, headers });
   }
-  if (Number(request.headers.get('content-length') ?? '0') > MAX_IMPORT_BYTES) {
-    return NextResponse.json({ error: 'The import is larger than 16 MB.' }, { status: 413, headers });
-  }
-  const text = await request.text();
-  if (text.length > MAX_IMPORT_BYTES) {
+  const text = await readTextWithinLimit(request, MAX_IMPORT_BYTES);
+  if (text === null) {
     return NextResponse.json({ error: 'The import is larger than 16 MB.' }, { status: 413, headers });
   }
 
@@ -72,20 +70,15 @@ export async function POST(request: NextRequest) {
     ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
     : { rows: [] as ImportRow[], missing: [] as string[], remaining: [] as string[], error: undefined as string | undefined };
   const hydratedIds = hydration.rows.map((row) => row.postId);
-  const hydratedSet = new Set(hydratedIds);
-
-  const merged = new Map<string, ImportRow>(parsed.rows.map((row) => [row.postId, row]));
-  for (const row of hydration.rows) merged.set(row.postId, row);
-  const queueIds = fromPayload.filter((postId) => !hydratedSet.has(postId));
 
   const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
     ownerId,
     format: parsed.format,
     label: cleanLabel(params.get('label')),
-    rows: [...merged.values()],
+    rows: parsed.rows,
+    hydratedRows: hydration.rows,
     skipped: parsed.skipped,
-    queueIds,
-    hydratedIds,
+    queueIds: fromPayload,
     unavailableIds: hydration.missing,
     resumeRunId: resumeParam ?? undefined,
   }));

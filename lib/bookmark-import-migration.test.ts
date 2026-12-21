@@ -53,6 +53,20 @@ describe('bookmark import schema', () => {
     assert.deepEqual({ ...row }, { source: 'x_api', first_seen_at: 120, bookmarked_at: null });
   });
 
+  it('finishes the first_seen_at backfill when an earlier upgrade stopped after adding the column', async () => {
+    const d1 = freshD1();
+    for (const name of migrations().filter((entry) => entry < '0012')) await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
+    await d1.prepare("INSERT INTO x_sessions (id, owner_id, payload, expires_at, created_at, updated_at) VALUES ('s', 'o', 'p', 9, 1, 1)").run();
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, entities_json, metrics_json, synced_at)
+      VALUES ('o', '1', '1', 'a', 'A', 't', '{}', '{}', 800)`).run();
+    await d1.prepare("ALTER TABLE bookmarks ADD COLUMN source TEXT NOT NULL DEFAULT 'x_api'").run();
+    await d1.prepare('ALTER TABLE bookmarks ADD COLUMN first_seen_at INTEGER').run();
+    await d1.prepare('ALTER TABLE bookmarks ADD COLUMN bookmarked_at INTEGER').run();
+    await ensureImportSchema(d1);
+    const row = await d1.prepare("SELECT first_seen_at FROM bookmarks WHERE post_id = '1'").first<{ first_seen_at: number | null }>();
+    assert.equal(row?.first_seen_at, 800);
+  });
+
   it('wires the schema upgrade into ensureSchema and every X write path', () => {
     const storage = readFileSync('db/storage.ts', 'utf8');
     assert.match(storage, /await ensureImportSchema\(d1\);\n  initialized = true;/);

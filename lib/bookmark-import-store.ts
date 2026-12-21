@@ -54,16 +54,15 @@ function rankSql(column: string) {
 
 export async function ensureImportSchema(d1: D1Database) {
   await d1.batch(IMPORT_SCHEMA_STATEMENTS.map((sql) => d1.prepare(sql)));
-  let addedFirstSeen = false;
   for (const column of BOOKMARK_IMPORT_COLUMNS) {
     try {
       await d1.prepare(column.ddl).run();
-      if (column.name === 'first_seen_at') addedFirstSeen = true;
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
   }
-  if (addedFirstSeen) await d1.prepare(BACKFILL_FIRST_SEEN_SQL).run();
+  const unfilled = await d1.prepare('SELECT 1 AS found FROM bookmarks WHERE first_seen_at IS NULL LIMIT 1').first();
+  if (unfilled) await d1.prepare(BACKFILL_FIRST_SEEN_SQL).run();
 }
 
 export function hashtagTopicId(label: string) {
@@ -125,10 +124,13 @@ export async function existingSources(d1: D1Database, ownerId: string, postIds: 
   return found;
 }
 
+const NOT_STORED_FROM_API = `NOT EXISTS (SELECT 1 FROM bookmarks b
+  WHERE b.owner_id = p.owner_id AND b.post_id = p.post_id AND b.source = 'x_api')`;
+
 const RANK_ORDER: Record<ImportSource, number> = { archive: 1, capture: 2, x_api: 3 };
 
 export async function applyImportRows(d1: D1Database, input: {
-  ownerId: string; runId: string; rows: ImportRow[]; startIndex?: number; now: number;
+  ownerId: string; runId: string; rows: ImportRow[]; startIndex?: number; now: number; trackCursor?: boolean;
 }): Promise<ImportCounts & { processed: number }> {
   const counts: ImportCounts = { inserted: 0, upgraded: 0, unchanged: 0 };
   let processed = input.startIndex ?? 0;
@@ -166,8 +168,8 @@ export async function applyImportRows(d1: D1Database, input: {
     counts.inserted += chunkCounts.inserted;
     counts.upgraded += chunkCounts.upgraded;
     counts.unchanged += chunkCounts.unchanged;
-    statements.push(d1.prepare(`UPDATE import_runs SET processed = ?, inserted = inserted + ?, upgraded = upgraded + ?, unchanged = unchanged + ?
-      WHERE owner_id = ? AND id = ?`).bind(processed, chunkCounts.inserted, chunkCounts.upgraded, chunkCounts.unchanged, input.ownerId, input.runId));
+    statements.push(d1.prepare(`UPDATE import_runs SET processed = MAX(processed, ?), inserted = inserted + ?, upgraded = upgraded + ?, unchanged = unchanged + ?
+      WHERE owner_id = ? AND id = ?`).bind(input.trackCursor === false ? 0 : processed, chunkCounts.inserted, chunkCounts.upgraded, chunkCounts.unchanged, input.ownerId, input.runId));
     await d1.batch(statements);
   }
   return { ...counts, processed };
@@ -223,14 +225,17 @@ export async function resolvePendingHydration(d1: D1Database, input: {
     statements.push(d1.prepare(`UPDATE import_pending SET status = 'unavailable', attempts = attempts + 1,
       last_error = 'not returned by X', updated_at = ? WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
   }
+  statements.push(d1.prepare("DELETE FROM import_pending WHERE owner_id = ? AND post_id IN (SELECT post_id FROM bookmarks WHERE owner_id = ? AND source = 'x_api')")
+    .bind(input.ownerId, input.ownerId));
   for (let index = 0; index < statements.length; index += IMPORT_CHUNK_ROWS) {
     await d1.batch(statements.slice(index, index + IMPORT_CHUNK_ROWS));
   }
 }
 
 export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {
-  const result = await d1.prepare(`SELECT post_id FROM import_pending WHERE owner_id = ? AND status = 'pending'
-    ORDER BY created_at ASC, post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
+  const result = await d1.prepare(`SELECT p.post_id FROM import_pending p WHERE p.owner_id = ? AND p.status = 'pending'
+    AND ${NOT_STORED_FROM_API}
+    ORDER BY p.created_at ASC, p.post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
   return result.results.map((row) => row.post_id);
 }
 
@@ -261,8 +266,9 @@ export async function readBookmarkCoverage(d1: D1Database, ownerId: string, xWin
     COALESCE(SUM(source = 'capture'), 0) AS capture, MIN(created_at) AS oldest, MAX(created_at) AS newest
     FROM bookmarks WHERE owner_id = ?`).bind(ownerId)
     .first<{ total: number; api: number; archive: number; capture: number; oldest: string | null; newest: string | null }>();
-  const pending = await d1.prepare(`SELECT COALESCE(SUM(status = 'pending'), 0) AS pending,
-    COALESCE(SUM(status = 'unavailable'), 0) AS unavailable FROM import_pending WHERE owner_id = ?`).bind(ownerId)
+  const pending = await d1.prepare(`SELECT COALESCE(SUM(p.status = 'pending'), 0) AS pending,
+    COALESCE(SUM(p.status = 'unavailable'), 0) AS unavailable FROM import_pending p WHERE p.owner_id = ?
+    AND ${NOT_STORED_FROM_API}`).bind(ownerId)
     .first<{ pending: number; unavailable: number }>();
   const total = Number(counts?.total ?? 0);
   const archive = Number(counts?.archive ?? 0);

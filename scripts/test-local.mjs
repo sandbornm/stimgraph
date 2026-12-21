@@ -123,12 +123,13 @@ try {
   assert.equal(db.prepare("SELECT source FROM bookmarks WHERE post_id = '900001'").get().source, 'x_api');
   assert.equal(db.prepare("SELECT status FROM import_pending WHERE post_id = '777777'").get().status, 'unavailable');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 130);
-  const activity = await (await request('/api/activity?limit=1')).json();
+  const activity = await (await request('/api/activity?limit=1&coverage=1')).json();
   assert.deepEqual(
     [activity.coverage.totalStored, activity.coverage.fromApi, activity.coverage.fromImport, activity.coverage.pendingHydration, activity.coverage.unavailable],
     [130, 127, 3, 0, 1],
   );
   assert.equal(activity.coverage.xWindowLimit, 800);
+  assert.equal((await (await request('/api/activity?limit=1')).json()).coverage, undefined);
   const overview = await (await request('/api/bookmarks/import')).json();
   assert.equal(overview.runs.length, 4);
   assert.equal(overview.runs.filter((entry) => entry.status === 'complete').length, 4);

@@ -511,6 +511,7 @@ export async function storeBookmarks({
     statements.push(d1.prepare(`INSERT OR IGNORE INTO bookmark_observations
       (owner_id, post_id, observed_at) VALUES (?, ?, ?)`)
       .bind(owner.id, bookmark.postId, now));
+    statements.push(d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(owner.id, bookmark.postId));
 
     for (const hashtag of bookmark.hashtags) {
       const id = topicId(hashtag);

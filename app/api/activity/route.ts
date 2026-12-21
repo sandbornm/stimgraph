@@ -12,5 +12,5 @@ export async function GET(request: NextRequest) {
   if (!ownerId) return NextResponse.json({ error: 'An authenticated owner is required.' }, { status: 401, headers });
   const query = activityQuery(request.nextUrl.searchParams);
   if (!query) return NextResponse.json({ error: 'Use a nonnegative integer after and a limit from 1 to 500.' }, { status: 400, headers });
-  return NextResponse.json(await readActivity(ownerId, query.after, query.limit), { headers });
+  return NextResponse.json(await readActivity(ownerId, query.after, query.limit, request.nextUrl.searchParams.get('coverage') === '1'), { headers });
 }
