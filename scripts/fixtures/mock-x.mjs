@@ -27,7 +27,7 @@ globalThis.fetch = async (input, init) => {
       return Response.json({
         data: known.map((postId) => ({ id: postId, text: `Hydrated post ${postId}`, author_id: 'fixture-author', created_at: '2021-02-03T04:05:06.000Z' })),
         includes: { users: [{ id: 'fixture-author', username: 'fixture', name: 'Fixture' }] },
-        errors: ids.filter((postId) => !known.includes(postId)).map((postId) => ({ resource_id: postId, value: postId })),
+        errors: ids.filter((postId) => !known.includes(postId)).map((postId) => ({ resource_id: postId, value: postId, type: 'https://api.twitter.com/2/problems/resource-not-found', title: 'Not Found Error' })),
       });
     }
     if (scenario.failure) return Response.json({}, { status: scenario.failure, headers: { 'Retry-After': '900' } });

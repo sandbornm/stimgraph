@@ -23,6 +23,7 @@ export type BookmarkImportInput = {
   queue: Array<{ postId: string; bookmarkedAt?: number }>;
   unavailableIds: string[];
   ambiguousIds: string[];
+  deferredIds?: string[];
   resumeRunId?: string;
 };
 
@@ -77,7 +78,7 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
       : row);
     const hydrated = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: hydratedRows, now, trackCursor: false });
     const hydratedIds = hydratedRows.map((row) => row.postId);
-    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, now });
+    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, deferred: input.deferredIds, now });
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
       pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: hydratedIds.length, now: Date.now() });
     return { runId, status: 'complete', inserted: applied.inserted + hydrated.inserted, upgraded: applied.upgraded + hydrated.upgraded,

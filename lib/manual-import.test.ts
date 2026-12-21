@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { applyImportRows } from './bookmark-import-store.ts';
 import { UNKNOWN_AUTHOR_ID, needsAuthorHydration, parseImportPayload, postIdFromString } from './manual-import.ts';
+import { createTestD1 } from './test-d1.ts';
 
 const BIG_ID = '1881234567890123456';
 
@@ -75,6 +78,36 @@ describe('generic capture json', () => {
     assert.equal(row.createdAt, '2024-05-01T10:00:00.000Z');
     assert.deepEqual(row.metrics, { like_count: 3 });
     assert.equal(needsAuthorHydration(row), false);
+  });
+
+  it('stores normalized capture entities and extracts valid hashtags', async () => {
+    const parsed = parseImportPayload(JSON.stringify([
+      { id: '11', text: 'first', entities: { urls: 'https://example.com/drop', hashtags: [null, 7, { text: 'Rust' }, 'SQLite'] } },
+      { id: '12', text: 'second', entities: {
+        urls: [null, 7, [], 'ftp://example.com/drop', 'https://example.com/link', { expanded_url: 'https://example.com/other' }],
+        mentions: ['grace', { username: 'ada', id: '5' }], cashtags: [null, 'ABC'],
+        hashtags: [false, 1], annotations: [{ type: 'Other' }],
+      } },
+    ]));
+    const d1 = createTestD1(':memory:');
+    for (const name of readdirSync('drizzle').filter((entry) => entry.endsWith('.sql')).sort()) {
+      await d1.exec(readFileSync('drizzle/' + name, 'utf8'));
+    }
+    await d1.prepare(`INSERT INTO x_sessions (id, owner_id, payload, expires_at, created_at, updated_at)
+      VALUES ('session', 'owner', 'sealed', 2, 1, 1)`).run();
+    const result = await applyImportRows(d1, { ownerId: 'owner', runId: 'capture', rows: parsed.rows, now: 1 });
+    assert.equal(result.inserted, 2);
+    const stored = await d1.prepare('SELECT entities_json FROM bookmarks WHERE owner_id = ? ORDER BY post_id')
+      .bind('owner').all<{ entities_json: string }>();
+    const [first, second] = stored.results.map(({ entities_json }) => JSON.parse(entities_json));
+    assert.deepEqual(first, { hashtags: [{ text: 'Rust' }, { tag: 'SQLite' }] });
+    assert.deepEqual(parsed.rows[0].hashtags, ['Rust', 'SQLite']);
+    assert.deepEqual(second, {
+      urls: [{ url: 'https://example.com/link', expanded_url: 'https://example.com/link' }, { expanded_url: 'https://example.com/other' }],
+      mentions: [{ username: 'grace' }, { username: 'ada', id: '5' }],
+      cashtags: [{ tag: 'ABC' }],
+      annotations: [{ type: 'Other' }],
+    });
   });
 
   it('reads graphql style extension captures', () => {

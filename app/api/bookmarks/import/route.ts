@@ -6,14 +6,13 @@ import {
   MAX_IMPORT_BYTES,
   needsAuthorHydration,
   parseImportPayload,
-  type ImportRow,
   type ParsedImport,
 } from '@/lib/manual-import';
 import { requestOrigin } from '@/lib/request-origin';
 import { readTextWithinLimit } from '@/lib/read-limited-body';
 import { resolveOwnerId } from '@/lib/owner-request';
 import { getActiveXSession, withRenewedSession } from '@/lib/x-auth-server';
-import { hydratePosts } from '@/lib/x-posts';
+import { hydratePosts, type HydrationResult } from '@/lib/x-posts';
 
 export const dynamic = 'force-dynamic';
 
@@ -77,9 +76,9 @@ export async function POST(request: NextRequest) {
   const candidates = [...new Set([...await dropUnavailableIds(ownerId, fromPayload), ...carried])];
   const attempt = session ? candidates.slice(0, MAX_HYDRATE_PER_REQUEST) : [];
 
-  const hydration = attempt.length && session
+  const hydration: HydrationResult = attempt.length && session
     ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
-    : { rows: [] as ImportRow[], missing: [] as string[], ambiguous: [] as string[], remaining: [] as string[], error: undefined as string | undefined };
+    : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [] };
   const hydratedIds = hydration.rows.map((row) => row.postId);
 
   const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
@@ -94,6 +93,7 @@ export async function POST(request: NextRequest) {
     queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: parsed.idTimes[postId] })),
     unavailableIds: hydration.missing,
     ambiguousIds: hydration.ambiguous,
+    deferredIds: hydration.deferred,
     resumeRunId: resumeParam ?? undefined,
   }));
   if (!outcome.live) return NextResponse.json({ error: outcome.error }, { status: 401, headers });

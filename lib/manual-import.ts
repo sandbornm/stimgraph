@@ -131,6 +131,28 @@ function unwrap(raw: Obj): Obj {
   return current;
 }
 
+function normalizeEntities(raw: Obj): Obj {
+  const entities = { ...raw };
+  for (const key of ['urls', 'hashtags', 'mentions', 'cashtags']) {
+    const value = raw[key];
+    const items: Obj[] = [];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (isObject(item)) items.push(item);
+        else if (typeof item === 'string') {
+          if (key === 'urls') {
+            if (/^https?:\/\//i.test(item)) items.push({ url: item, expanded_url: item });
+          } else if (key === 'mentions') items.push({ username: item });
+          else items.push({ tag: item });
+        }
+      }
+    }
+    if (items.length) entities[key] = items;
+    else delete entities[key];
+  }
+  return entities;
+}
+
 function hashtagsFrom(entities: Obj, text: string): string[] {
   const tags = new Set<string>();
   const list = Array.isArray(entities.hashtags) ? entities.hashtags : [];
@@ -231,7 +253,7 @@ export function normalizeItem(raw: Json, context: NormalizeContext): NormalizedI
   const name = firstString(post, ['author_name', 'authorName']) ?? firstString(userLegacy, ['name']) ?? firstString(userCore, ['name']);
   const image = firstString(userLegacy, ['profile_image_url_https', 'profile_image_url']);
 
-  const entitiesRaw = asObject(post.entities) ?? asObject(legacy?.entities) ?? {};
+  const entitiesRaw = normalizeEntities(asObject(post.entities) ?? asObject(legacy?.entities) ?? {});
   const entities = JSON.stringify(entitiesRaw).length > MAX_ENTITIES_JSON ? {} : entitiesRaw;
   const resolvedAuthorId = authorId && POST_ID.test(authorId)
     ? authorId

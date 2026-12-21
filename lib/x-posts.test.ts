@@ -6,7 +6,7 @@ function payload(ids: string[], missing: string[] = []) {
   return {
     data: ids.filter((postId) => !missing.includes(postId)).map((postId) => ({ id: postId, text: 'text ' + postId, author_id: '9' })),
     includes: { users: [{ id: '9', username: 'ada', name: 'Ada' }] },
-    errors: missing.map((postId) => ({ resource_id: postId, value: postId })),
+    errors: missing.map((postId) => ({ resource_id: postId, value: postId, title: 'Not Found Error' })),
   };
 }
 
@@ -33,7 +33,7 @@ describe('hydratePosts', () => {
     assert.equal(result.error, undefined);
   });
 
-  it('reports posts X did not return as missing', async () => {
+  it('reports posts X could not find as missing', async () => {
     const fetchImpl = (async (input: URL) => Response.json(
       payload(new URL(String(input)).searchParams.get('ids')!.split(','), ['2']),
     )) as unknown as typeof fetch;
@@ -67,10 +67,32 @@ describe('hydratePosts', () => {
   it('keeps ids X neither returned nor reported as errors out of the missing list', async () => {
     const fetchImpl = (async () => Response.json({
       data: [{ id: '1', text: 'one', author_id: '9' }],
-      errors: [{ resource_id: '2', value: '2' }],
+      errors: [{ resource_id: '2', value: '2', title: 'Not Found Error' }],
     })) as unknown as typeof fetch;
     const result = await hydratePosts({ accessToken: 'tok', postIds: ['1', '2', '3'], fetchImpl });
     assert.deepEqual(result.missing, ['2']);
     assert.deepEqual(result.ambiguous, ['3']);
+  });
+
+  it('marks only definitive lookup errors as missing', async () => {
+    const result = await hydratePosts({
+      accessToken: 'test-token',
+      postIds: ['1', '2', '3', '4', '5'],
+      fetchImpl: async () => Response.json({
+        errors: [
+          { resource_id: '1', title: 'Authorization Error' },
+          { value: '1', type: 'https://api.x.com/2/problems/resource-not-found' },
+          { resource_id: '1', title: 'Authorization Error' },
+          { resource_id: '2', title: 'Authorization Error' },
+          { value: '3', title: 'Not Found Error' },
+        ],
+        data: [{ id: '5', text: 'Found post' }],
+      }),
+    });
+    assert.deepEqual(result.missing, ['1', '3']);
+    assert.deepEqual(result.deferred, ['2']);
+    assert.deepEqual(result.ambiguous, ['4']);
+    assert.deepEqual(result.rows.map((row) => row.postId), ['5']);
+    assert.deepEqual(result.remaining, []);
   });
 });

@@ -7,6 +7,7 @@ export const HYDRATE_BATCH = 100;
 export type HydrationResult = {
   rows: ImportRow[];
   missing: string[];
+  deferred: string[];
   ambiguous: string[];
   remaining: string[];
   error?: string;
@@ -23,6 +24,7 @@ export async function hydratePosts({
 }): Promise<HydrationResult> {
   const rows: ImportRow[] = [];
   const missing: string[] = [];
+  const deferred: string[] = [];
   const ambiguous: string[] = [];
   for (let index = 0; index < postIds.length; index += HYDRATE_BATCH) {
     const batch = postIds.slice(index, index + HYDRATE_BATCH);
@@ -42,7 +44,7 @@ export async function hydratePosts({
       payload = (await response.json()) as XPostsResponse;
     } catch (error) {
       const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
-      return { rows, missing, ambiguous, remaining: postIds.slice(index), error: label };
+      return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label };
     }
     const found = new Set<string>();
     for (const post of mapPosts(payload)) {
@@ -62,12 +64,19 @@ export async function hydratePosts({
         source: 'x_api',
       });
     }
-    const reported = new Set((payload.errors ?? []).flatMap((entry) => [entry.resource_id, entry.value].filter((value): value is string => Boolean(value))));
+    const reported = new Map<string, boolean>();
+    for (const entry of payload.errors ?? []) {
+      const notFound = /resource-not-found/i.test(entry.type ?? '') || /^not found/i.test(entry.title ?? '');
+      for (const id of [entry.resource_id, entry.value]) {
+        if (id) reported.set(id, notFound || reported.get(id) === true);
+      }
+    }
     for (const postId of batch) {
       if (found.has(postId)) continue;
-      if (reported.has(postId)) missing.push(postId);
+      if (reported.get(postId)) missing.push(postId);
+      else if (reported.has(postId)) deferred.push(postId);
       else ambiguous.push(postId);
     }
   }
-  return { rows, missing, ambiguous, remaining: [] };
+  return { rows, missing, deferred, ambiguous, remaining: [] };
 }

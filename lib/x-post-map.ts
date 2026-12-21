@@ -24,7 +24,7 @@ export type XUser = {
 export type XPostsResponse = {
   data?: XPost[];
   includes?: { users?: XUser[] };
-  errors?: Array<{ value?: string; resource_id?: string }>;
+  errors?: Array<{ value?: string; resource_id?: string; type?: string; title?: string; detail?: string }>;
   meta?: { next_token?: string; result_count?: number };
 };
 

@@ -1,3 +1,4 @@
+import type { StoredBookmark } from '@/db/storage';
 import type { ImportRow, ImportSource } from './manual-import.ts';
 
 export const IMPORT_CHUNK_ROWS = 40;
@@ -57,7 +58,19 @@ function authorRankSql(column: string) {
 
 const KEEP_INCOMING_AUTHOR = `(${authorRankSql('excluded.author_id')} >= ${authorRankSql('bookmarks.author_id')})`;
 
-function longerOrApi(column: string) {
+const UPDATE_AUTHOR = `author_id = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_id ELSE bookmarks.author_id END,
+      author_username = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_username ELSE bookmarks.author_username END,
+      author_name = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_name ELSE bookmarks.author_name END,
+      author_profile_image_url = CASE WHEN ${KEEP_INCOMING_AUTHOR}
+        THEN COALESCE(excluded.author_profile_image_url, bookmarks.author_profile_image_url)
+        ELSE COALESCE(bookmarks.author_profile_image_url, excluded.author_profile_image_url) END`;
+
+const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('bookmarks.author_id')}
+  OR length(excluded.text) > length(bookmarks.text)
+  OR length(excluded.entities_json) > length(bookmarks.entities_json)
+  OR length(excluded.metrics_json) > length(bookmarks.metrics_json)`;
+
+function atLeastAsLong(column: string) {
   return `(length(excluded.${column}) >= length(bookmarks.${column}))`;
 }
 
@@ -155,7 +168,11 @@ export async function applyImportRows(d1: D1Database, input: {
     const chunkCounts: ImportCounts = { inserted: 0, upgraded: 0, unchanged: 0 };
     for (const row of chunk) {
       const current = existing.get(row.postId);
-      const writes = current === undefined || RANK_ORDER[row.source] > RANK_ORDER[current];
+      const writes = current === undefined || RANK_ORDER[row.source] > RANK_ORDER[current]
+        || (current === row.source && await d1.prepare(`SELECT 1
+          FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json) AS excluded, bookmarks
+          WHERE bookmarks.owner_id = ? AND bookmarks.post_id = ? AND (${IMPROVES})`)
+          .bind(row.authorId, row.text, JSON.stringify(row.entities), JSON.stringify(row.metrics), input.ownerId, row.postId).first());
       if (current === undefined) chunkCounts.inserted += 1;
       else if (writes) chunkCounts.upgraded += 1;
       else chunkCounts.unchanged += 1;
@@ -196,25 +213,44 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       COALESCE(?, (SELECT p.bookmarked_at FROM import_pending p WHERE p.owner_id = ? AND p.post_id = ?)))
     ON CONFLICT(owner_id, post_id) DO UPDATE SET
-      author_id = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_id ELSE bookmarks.author_id END,
-      author_username = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_username ELSE bookmarks.author_username END,
-      author_name = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_name ELSE bookmarks.author_name END,
-      author_profile_image_url = CASE WHEN ${KEEP_INCOMING_AUTHOR}
-        THEN COALESCE(excluded.author_profile_image_url, bookmarks.author_profile_image_url)
-        ELSE COALESCE(bookmarks.author_profile_image_url, excluded.author_profile_image_url) END,
-      text = CASE WHEN ${longerOrApi('text')} THEN excluded.text ELSE bookmarks.text END,
+      ${UPDATE_AUTHOR},
+      text = CASE WHEN ${atLeastAsLong('text')} THEN excluded.text ELSE bookmarks.text END,
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      entities_json = CASE WHEN ${longerOrApi('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
-      metrics_json = CASE WHEN ${longerOrApi('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
+      entities_json = CASE WHEN ${atLeastAsLong('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      metrics_json = CASE WHEN ${atLeastAsLong('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = excluded.source,
       bookmarked_at = COALESCE(bookmarks.bookmarked_at, excluded.bookmarked_at)
-    WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')}`).bind(
+    WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')}
+      OR (${rankSql('excluded.source')} = ${rankSql('bookmarks.source')} AND (${IMPROVES}))`).bind(
     ownerId, row.postId, row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl ?? null, row.text,
     row.createdAt ?? null, row.language ?? null, JSON.stringify(row.entities), JSON.stringify(row.metrics), now,
     row.source, now, row.bookmarkedAt ?? null, ownerId, row.postId,
   );
+}
+
+export function syncUpsertStatements(d1: D1Database, ownerId: string, bookmark: StoredBookmark, now: number) {
+  return [
+    d1.prepare(`INSERT INTO bookmarks (
+      owner_id, post_id, author_id, author_username, author_name, author_profile_image_url, text, created_at, language,
+      entities_json, metrics_json, synced_at, source, first_seen_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'x_api', ?)
+    ON CONFLICT(owner_id, post_id) DO UPDATE SET
+      ${UPDATE_AUTHOR},
+      text = CASE WHEN bookmarks.source = 'x_api' OR ${atLeastAsLong('text')} THEN excluded.text ELSE bookmarks.text END,
+      created_at = COALESCE(excluded.created_at, bookmarks.created_at),
+      language = COALESCE(excluded.language, bookmarks.language),
+      entities_json = CASE WHEN bookmarks.source = 'x_api' OR ${atLeastAsLong('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      metrics_json = CASE WHEN excluded.metrics_json <> '{}' THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
+      synced_at = excluded.synced_at,
+      source = 'x_api'`).bind(
+      ownerId, bookmark.postId, bookmark.authorId, bookmark.authorUsername, bookmark.authorName, bookmark.authorProfileImageUrl ?? null,
+      bookmark.text, bookmark.createdAt ?? null, bookmark.language ?? null, JSON.stringify(bookmark.entities), JSON.stringify(bookmark.metrics), now, now,
+    ),
+    d1.prepare(`INSERT OR IGNORE INTO bookmark_observations
+      (owner_id, post_id, observed_at) VALUES (?, ?, ?)`).bind(ownerId, bookmark.postId, now),
+  ];
 }
 
 export async function queuePendingHydration(d1: D1Database, input: {
@@ -250,7 +286,7 @@ export async function applyBookmarkTimes(d1: D1Database, ownerId: string, times:
 }
 
 export async function resolvePendingHydration(d1: D1Database, input: {
-  ownerId: string; hydrated: string[]; unavailable: string[]; ambiguous?: string[]; now: number;
+  ownerId: string; hydrated: string[]; unavailable: string[]; ambiguous?: string[]; deferred?: string[]; now: number;
 }) {
   const statements: D1PreparedStatement[] = [];
   for (const postId of input.hydrated) statements.push(...settlePendingStatements(d1, input.ownerId, postId));
@@ -261,6 +297,10 @@ export async function resolvePendingHydration(d1: D1Database, input: {
   for (const postId of input.ambiguous ?? []) {
     statements.push(d1.prepare(`UPDATE import_pending SET attempts = attempts + 1, last_error = 'no result from X',
       status = CASE WHEN attempts + 1 >= ${MAX_AMBIGUOUS_ATTEMPTS} THEN 'unavailable' ELSE status END, updated_at = ?
+      WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
+  }
+  for (const postId of input.deferred ?? []) {
+    statements.push(d1.prepare(`UPDATE import_pending SET attempts = attempts + 1, last_error = 'retry later', updated_at = ?
       WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
   }
   statements.push(d1.prepare("DELETE FROM import_pending WHERE owner_id = ? AND post_id IN (SELECT post_id FROM bookmarks WHERE owner_id = ? AND source = 'x_api')")

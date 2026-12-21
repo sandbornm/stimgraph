@@ -13,6 +13,7 @@ import {
   readBookmarkCoverage,
   resolvePendingHydration,
   startImportRun,
+  syncUpsertStatements,
   unavailableAmong,
 } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
@@ -138,6 +139,71 @@ describe('bookmark import storage', () => {
     assert.equal(final?.source, 'x_api');
     assert.equal(final?.first_seen_at, thin?.first_seen_at);
     assert.equal(final?.author_id, '7');
+  });
+
+  it('preserves richer archive fields on the first sync and observes the bookmark only once', async () => {
+    const ownerId = 'sync-archive';
+    const postId = '21';
+    await live(ownerId);
+    const archive = row(postId, {
+      text: 'Full archived post with a link and a hashtag',
+      entities: { urls: [{ expanded_url: 'https://example.com/post' }], hashtags: [{ tag: 'Rust' }] },
+      authorProfileImageUrl: 'https://example.com/avatar',
+      createdAt: '2024-01-01T00:00:00.000Z',
+      language: 'en',
+      metrics: { like_count: 4 },
+    });
+    await run(ownerId, 'sync-archive-1', [archive]);
+    const incoming = row(postId, {
+      authorId: '42', authorUsername: 'grace', authorName: 'Grace', text: 'Short', metrics: { like_count: 8 },
+    });
+    const observations = () => d1.prepare('SELECT observed_at FROM bookmark_observations WHERE owner_id = ? AND post_id = ?')
+      .bind(ownerId, postId).all<{ observed_at: number }>();
+
+    await d1.batch(syncUpsertStatements(d1, ownerId, incoming, NOW + 1));
+    const synced = await stored(ownerId, postId);
+    assert.deepEqual(
+      [synced?.text, synced?.entities_json, synced?.source, synced?.author_id, synced?.author_username, synced?.author_name],
+      [archive.text, JSON.stringify(archive.entities), 'x_api', '42', 'grace', 'Grace'],
+    );
+    assert.deepEqual(
+      [synced?.metrics_json, synced?.first_seen_at, synced?.synced_at, synced?.created_at, synced?.language, synced?.author_profile_image_url],
+      [JSON.stringify(incoming.metrics), NOW, NOW + 1, archive.createdAt, archive.language, archive.authorProfileImageUrl],
+    );
+    assert.deepEqual((await observations()).results.map((entry) => entry.observed_at), [NOW + 1]);
+
+    const edit = row(postId, { authorId: 'unknown', authorUsername: 'unknown', authorName: 'Unknown author', text: 'Edit' });
+    await d1.batch(syncUpsertStatements(d1, ownerId, edit, NOW + 2));
+    const edited = await stored(ownerId, postId);
+    assert.deepEqual([edited?.text, edited?.entities_json, edited?.author_id, edited?.metrics_json],
+      [edit.text, '{}', '42', JSON.stringify(incoming.metrics)]);
+    assert.deepEqual((await observations()).results.map((entry) => entry.observed_at), [NOW + 1]);
+  });
+
+  it('upgrades a capture only when a separate capture improves its stored fields', async () => {
+    const postId = '22';
+    const thin = row(postId, { source: 'capture', text: 'short', authorId: 'unknown', authorUsername: 'unknown' });
+    const full = row(postId, {
+      source: 'capture', text: 'Full captured text', authorId: '42', authorUsername: 'grace', authorName: 'Grace',
+      entities: { hashtags: [{ tag: 'Rust' }] }, metrics: { like_count: 4 }, hashtags: ['Rust'],
+    });
+    for (const [ownerId, uploads, expected] of [
+      ['thin-first', [thin, full, full], [[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
+      ['full-first', [full, { ...thin, bookmarkedAt: 123 }, full], [[1, 0, 0], [0, 0, 1], [0, 0, 1]]],
+    ] as const) {
+      await live(ownerId);
+      for (const [index, upload] of uploads.entries()) {
+        const result = await run(ownerId, ownerId + index, [upload]);
+        assert.deepEqual([result.inserted, result.upgraded, result.unchanged], expected[index]);
+      }
+      const bookmark = await stored(ownerId, postId);
+      assert.deepEqual([bookmark?.text, bookmark?.author_id, bookmark?.author_username, bookmark?.author_name, bookmark?.entities_json, bookmark?.metrics_json],
+        [full.text, full.authorId, full.authorUsername, full.authorName, JSON.stringify(full.entities), JSON.stringify(full.metrics)]);
+      assert.equal(bookmark?.bookmarked_at, ownerId === 'full-first' ? 123 : null);
+      const topic = await d1.prepare('SELECT topic_id FROM bookmark_topics WHERE owner_id = ? AND post_id = ?')
+        .bind(ownerId, postId).first<{ topic_id: string }>();
+      assert.equal(topic?.topic_id, 'rust');
+    }
   });
 
   it('records chunked progress and resumes from the saved cursor', async () => {

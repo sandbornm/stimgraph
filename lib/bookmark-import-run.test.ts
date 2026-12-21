@@ -198,6 +198,27 @@ describe('runImport', () => {
     assert.equal((await readBookmarkCoverage(d1, 'hist', 800)).pendingHydration, 1);
   });
 
+  it('keeps deferred hydration pending across retries and settles it after success', async () => {
+    const ownerId = 'defer';
+    const postId = '896010';
+    const otherId = '896011';
+    const ids = [postId, otherId];
+    const input = { ...base, ownerId, rows: [], idsOnly: ids, queue: queued(ids) };
+    await live(ownerId);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await runImport(d1, { ...input, hydratedRows: [], deferredIds: [postId] });
+    }
+    assert.deepEqual(await listPendingHydration(d1, ownerId, 10), [otherId, postId]);
+    const pending = await d1.prepare('SELECT status, attempts, last_error FROM import_pending WHERE owner_id = ? AND post_id = ?')
+      .bind(ownerId, postId).first();
+    assert.deepEqual({ ...pending }, { status: 'pending', attempts: 6, last_error: 'retry later' });
+
+    await runImport(d1, { ...input, hydratedRows: [hydrated(postId)] });
+    assert.deepEqual(await listPendingHydration(d1, ownerId, 10), [otherId]);
+    assert.equal(await d1.prepare('SELECT 1 FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(ownerId, postId).first(), null);
+    assert.equal((await readBookmarkCoverage(d1, ownerId, 800)).fromApi, 1);
+  });
+
   it('reports a repeated unavailable id as settled and rotates ids X keeps omitting', async () => {
     await live('rotate');
     const ids = ['896001', '896002', '896003'];

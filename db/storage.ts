@@ -4,7 +4,7 @@ import { ACTIVITY_SCHEMA } from './activity';
 import { visibleBookmarksSql, visibleBookmarkTopicsSql } from './agent-bookmark-queries';
 import { JEV_SCHEMA } from './jev-schema';
 import { withOwnerWork } from '@/lib/owner-work';
-import { ensureImportSchema, existingForSync, hashtagTopicId as topicId, settlePendingStatements } from '@/lib/bookmark-import-store';
+import { ensureImportSchema, existingForSync, hashtagTopicId as topicId, settlePendingStatements, syncUpsertStatements } from '@/lib/bookmark-import-store';
 import { parseCapsule, type GraphCapsule } from '@/lib/capsule';
 import type { FeedProbe } from '@/lib/rss-probe';
 import { hostFromUrl, urlsFromBookmark } from '@/lib/rss-probe';
@@ -461,44 +461,7 @@ export async function storeBookmarks({
   const batchEnds: number[] = [];
 
   for (const bookmark of bookmarks) {
-    statements.push(
-      d1.prepare(`INSERT INTO bookmarks (
-        owner_id, post_id, author_id, author_username, author_name,
-        author_profile_image_url, text, created_at, language,
-        entities_json, metrics_json, synced_at, source, first_seen_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'x_api', ?)
-      ON CONFLICT(owner_id, post_id) DO UPDATE SET
-        author_id = excluded.author_id,
-        author_username = excluded.author_username,
-        author_name = excluded.author_name,
-        author_profile_image_url = excluded.author_profile_image_url,
-        text = excluded.text,
-        created_at = excluded.created_at,
-        language = excluded.language,
-        entities_json = excluded.entities_json,
-        metrics_json = excluded.metrics_json,
-        synced_at = excluded.synced_at,
-        source = 'x_api'`)
-        .bind(
-          owner.id,
-          bookmark.postId,
-          bookmark.authorId,
-          bookmark.authorUsername,
-          bookmark.authorName,
-          bookmark.authorProfileImageUrl ?? null,
-          bookmark.text,
-          bookmark.createdAt ?? null,
-          bookmark.language ?? null,
-          JSON.stringify(bookmark.entities),
-          JSON.stringify(bookmark.metrics),
-          now,
-          now,
-        ),
-    );
-
-    statements.push(d1.prepare(`INSERT OR IGNORE INTO bookmark_observations
-      (owner_id, post_id, observed_at) VALUES (?, ?, ?)`)
-      .bind(owner.id, bookmark.postId, now));
+    statements.push(...syncUpsertStatements(d1, owner.id, bookmark, now));
     statements.push(...settlePendingStatements(d1, owner.id, bookmark.postId));
 
     for (const hashtag of bookmark.hashtags) {

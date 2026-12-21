@@ -70,7 +70,7 @@ describe('bookmark import schema', () => {
   it('wires the schema upgrade into ensureSchema and every X write path', () => {
     const storage = readFileSync('db/storage.ts', 'utf8');
     assert.match(storage, /await ensureImportSchema\(d1\);\n  initialized = true;/);
-    assert.match(storage, /source = 'x_api'/);
+    assert.match(storage, /syncUpsertStatements\(d1, owner\.id, bookmark, now\)/);
     const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: Array<{ tag: string }> };
     assert.equal(journal.entries.at(-1)?.tag, '0012_bookmark_import');
   });
