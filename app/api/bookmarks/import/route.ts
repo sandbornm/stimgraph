@@ -93,6 +93,7 @@ export async function POST(request: NextRequest) {
     idTimes: parsed.idTimes,
     queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: parsed.idTimes[postId] })),
     unavailableIds: hydration.missing,
+    ambiguousIds: hydration.ambiguous,
     resumeRunId: resumeParam ?? undefined,
   }));
   if (!outcome.live) return NextResponse.json({ error: outcome.error }, { status: 401, headers });

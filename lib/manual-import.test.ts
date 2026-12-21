@@ -42,7 +42,7 @@ describe('X archive bookmarks.js', () => {
   });
 
   it('accepts a bare json array of archive items and tolerates a bom', () => {
-    const parsed = parseImportPayload('\uFEFF[{"like":{"tweetId":"5","fullText":"liked text"}}]');
+    const parsed = parseImportPayload('\uFEFF[{"bookmark":{"tweetId":"5","fullText":"saved text"}}]');
     assert.equal(parsed.rows[0].postId, '5');
     assert.equal(parsed.rows[0].source, 'archive');
   });
@@ -185,5 +185,19 @@ describe('url and id lists', () => {
       assert.equal(merged.authorUsername, 'ada');
       assert.deepEqual(merged.entities, { urls: [{ expanded_url: 'https://example.com/a' }] });
     }
+  });
+
+  it('does not treat likes or other archive files as bookmarks', () => {
+    for (const text of ['window.YTD.like.part0 = [{"like":{"tweetId":"123","fullText":"liked"}}]',
+      'window.YTD.tweets.part0 = [{"tweet":{"id":"123","full_text":"mine"}}]', '[{"like":{"tweetId":"123","fullText":"liked"}}]']) {
+      const parsed = parseImportPayload(text);
+      assert.equal(parsed.rows.length + parsed.idsOnly.length, 0);
+    }
+  });
+
+  it('applies the post id rules to status urls too', () => {
+    assert.equal(postIdFromString('https://x.com/ada/status/0123'), null);
+    assert.equal(postIdFromString('https://x.com/ada/status/1234567890123456789012345'), null);
+    assert.equal(postIdFromString('https://x.com/ada/status/1234567890123456789')?.postId, '1234567890123456789');
   });
 });

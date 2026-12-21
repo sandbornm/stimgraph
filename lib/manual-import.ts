@@ -40,13 +40,14 @@ type Obj = Record<string, Json>;
 type JsonReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
 
 const SOURCE_RANK: Record<ImportSource, number> = { archive: 1, capture: 2, x_api: 3 };
-const WRAPPER_KEYS = ['bookmark', 'like', 'tweet', 'post'];
-const ARCHIVE_WRAPPERS = ['bookmark', 'like'];
+const WRAPPER_KEYS = ['bookmark', 'tweet', 'post'];
+const ARCHIVE_WRAPPERS = ['bookmark'];
 const ID_KEYS = ['tweetId', 'tweet_id', 'rest_id', 'id_str', 'postId', 'post_id', 'id'];
 const TEXT_KEYS = ['fullText', 'full_text', 'text', 'content'];
 const URL_KEYS = ['expandedUrl', 'expanded_url', 'tweetUrl', 'tweet_url', 'permalink', 'url', 'link'];
 const LIST_KEYS = ['data', 'bookmarks', 'tweets', 'posts', 'items', 'results'];
-const ARCHIVE_PREFIX = /^window\.YTD\.[A-Za-z0-9_.]+\s*=\s*/;
+const ARCHIVE_PREFIX = /^window\.YTD\.([A-Za-z0-9_.]+)\s*=\s*/;
+const BOOKMARK_ARCHIVE = /^bookmarks?(?:\.|$)/;
 const STATUS_URL = /^https?:\/\/(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/(?:([A-Za-z0-9_]{1,15})|i(?:\/web)?)\/status(?:es)?\/(\d{1,25})(?:[/?#]|$)/i;
 const POST_ID = /^[1-9]\d{0,18}$/;
 const HANDLE = /^[A-Za-z0-9_]{1,15}$/;
@@ -98,7 +99,7 @@ export function postIdFromString(value: string): { postId: string; handle?: stri
   const trimmed = value.trim();
   if (POST_ID.test(trimmed)) return { postId: trimmed };
   const match = STATUS_URL.exec(trimmed);
-  if (!match) return null;
+  if (!match || !POST_ID.test(match[2])) return null;
   return { postId: match[2], handle: match[1] && HANDLE.test(match[1]) ? match[1] : undefined };
 }
 
@@ -331,6 +332,10 @@ export function parseImportPayload(raw: string): ParsedImport {
   const prefix = ARCHIVE_PREFIX.exec(text);
   if (prefix) {
     const result = emptyResult('archive');
+    if (!BOOKMARK_ARCHIVE.test(prefix[1])) {
+      result.errors.push('This is the X archive file for ' + prefix[1] + ', not bookmarks. Upload bookmarks.js.');
+      return result;
+    }
     let root: Json;
     try {
       root = parseJsonLossless(text.slice(prefix[0].length).replace(/;\s*$/, ''));

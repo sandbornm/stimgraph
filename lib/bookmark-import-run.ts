@@ -1,6 +1,7 @@
 import {
   applyBookmarkTimes,
   applyImportRows,
+  countPendingAmong,
   finishImportRun,
   loadImportRun,
   queuePendingHydration,
@@ -21,6 +22,7 @@ export type BookmarkImportInput = {
   idTimes: Record<string, number>;
   queue: Array<{ postId: string; bookmarkedAt?: number }>;
   unavailableIds: string[];
+  ambiguousIds: string[];
   resumeRunId?: string;
 };
 
@@ -75,11 +77,9 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
       : row);
     const hydrated = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: hydratedRows, now, trackCursor: false });
     const hydratedIds = hydratedRows.map((row) => row.postId);
-    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, now });
-    const hydratedSet = new Set(hydratedIds);
-    const unavailable = new Set(input.unavailableIds);
+    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, now });
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
-      pending: input.queue.filter((item) => !hydratedSet.has(item.postId) && !unavailable.has(item.postId)).length, hydrated: hydratedIds.length, now: Date.now() });
+      pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: hydratedIds.length, now: Date.now() });
     return { runId, status: 'complete', inserted: applied.inserted + hydrated.inserted, upgraded: applied.upgraded + hydrated.upgraded,
       unchanged: applied.unchanged + hydrated.unchanged, processed: applied.processed, resumedFrom: startIndex };
   } catch (error) {

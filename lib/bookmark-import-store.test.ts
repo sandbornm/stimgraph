@@ -128,13 +128,13 @@ describe('bookmark import storage', () => {
       rows: [row('20', { text: 'capture text', source: 'capture', authorId: '7', authorUsername: 'amy', authorName: 'Amy' })] });
     assert.deepEqual([toCapture.inserted, toCapture.upgraded, toCapture.unchanged], [0, 1, 0]);
     const toApi = await applyImportRows(d1, { ownerId: 'o3', runId: 'run-5', now: NOW + 2000,
-      rows: [row('20', { text: 'api text', source: 'x_api', authorId: '7', authorUsername: 'amy', authorName: 'Amy' })] });
+      rows: [row('20', { text: 'api text from the live read', source: 'x_api', authorId: '7', authorUsername: 'amy', authorName: 'Amy' })] });
     assert.deepEqual([toApi.inserted, toApi.upgraded, toApi.unchanged], [0, 1, 0]);
     const back = await applyImportRows(d1, { ownerId: 'o3', runId: 'run-5', now: NOW + 3000,
       rows: [row('20', { text: 'archive again', source: 'archive' })] });
     assert.deepEqual([back.inserted, back.upgraded, back.unchanged], [0, 0, 1]);
     const final = await stored('o3', '20');
-    assert.equal(final?.text, 'api text');
+    assert.equal(final?.text, 'api text from the live read');
     assert.equal(final?.source, 'x_api');
     assert.equal(final?.first_seen_at, thin?.first_seen_at);
     assert.equal(final?.author_id, '7');
@@ -197,7 +197,7 @@ describe('bookmark import storage', () => {
     const api = row('900101', { authorId: '88', authorUsername: 'g', authorName: 'G', text: 'api', source: 'x_api' });
     await run('sparse', 'sparse-3', [api]);
     const final = await stored('sparse', '900101');
-    assert.deepEqual([final?.source, final?.text, final?.author_id], ['x_api', 'api', '88']);
+    assert.deepEqual([final?.source, final?.text, final?.author_id], ['x_api', 'The full archived text of the post', '88']);
   });
 
   it('lists ids X already reported unavailable so a repeated upload does not retry them', async () => {

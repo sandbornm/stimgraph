@@ -47,7 +47,7 @@ async function stored(ownerId: string, postId: string) {
     .first<{ source: string; bookmarked_at: number | null }>();
 }
 
-const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[], idsOnly: [] as string[], idTimes: {} as Record<string, number> };
+const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[], ambiguousIds: [] as string[], idsOnly: [] as string[], idTimes: {} as Record<string, number> };
 
 function queued(ids: string[]) {
   return ids.map((postId) => ({ postId }));
@@ -196,5 +196,19 @@ describe('runImport', () => {
     const run = await d1.prepare('SELECT pending, hydrated FROM import_runs WHERE id = ?').bind(outcome.runId).first<{ pending: number; hydrated: number }>();
     assert.deepEqual({ ...run }, { pending: 1, hydrated: 1 });
     assert.equal((await readBookmarkCoverage(d1, 'hist', 800)).pendingHydration, 1);
+  });
+
+  it('reports a repeated unavailable id as settled and rotates ids X keeps omitting', async () => {
+    await live('rotate');
+    const ids = ['896001', '896002', '896003'];
+    await runImport(d1, { ...base, ownerId: 'rotate', rows: [], hydratedRows: [], idsOnly: ids, queue: queued(ids), unavailableIds: ['896001'] });
+    const again = await runImport(d1, { ...base, ownerId: 'rotate', rows: [], hydratedRows: [], idsOnly: ids, queue: queued(ids), ambiguousIds: ['896002'] });
+    const run = await d1.prepare('SELECT pending FROM import_runs WHERE id = ?').bind(again.runId).first<{ pending: number }>();
+    assert.equal(run?.pending, 2);
+    assert.deepEqual(await listPendingHydration(d1, 'rotate', 10), ['896003', '896002']);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await runImport(d1, { ...base, ownerId: 'rotate', rows: [], hydratedRows: [], idsOnly: ids, queue: queued(ids), ambiguousIds: ['896002'] });
+    }
+    assert.deepEqual(await listPendingHydration(d1, 'rotate', 10), ['896003']);
   });
 });

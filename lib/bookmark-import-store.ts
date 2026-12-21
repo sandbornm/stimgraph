@@ -2,6 +2,7 @@ import type { ImportRow, ImportSource } from './manual-import.ts';
 
 export const IMPORT_CHUNK_ROWS = 40;
 const PLACEHOLDER_BATCH = 80;
+const MAX_AMBIGUOUS_ATTEMPTS = 5;
 
 export const IMPORT_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS import_runs (
@@ -54,10 +55,10 @@ function authorRankSql(column: string) {
   return `CASE WHEN ${column} GLOB '[0-9]*' THEN 3 WHEN ${column} LIKE 'handle:%' THEN 2 ELSE 1 END`;
 }
 
-const KEEP_INCOMING_AUTHOR = `(excluded.source = 'x_api' OR ${authorRankSql('excluded.author_id')} >= ${authorRankSql('bookmarks.author_id')})`;
+const KEEP_INCOMING_AUTHOR = `(${authorRankSql('excluded.author_id')} >= ${authorRankSql('bookmarks.author_id')})`;
 
 function longerOrApi(column: string) {
-  return `(excluded.source = 'x_api' OR length(excluded.${column}) >= length(bookmarks.${column}))`;
+  return `(length(excluded.${column}) >= length(bookmarks.${column}))`;
 }
 
 function rankSql(column: string) {
@@ -249,13 +250,18 @@ export async function applyBookmarkTimes(d1: D1Database, ownerId: string, times:
 }
 
 export async function resolvePendingHydration(d1: D1Database, input: {
-  ownerId: string; hydrated: string[]; unavailable: string[]; now: number;
+  ownerId: string; hydrated: string[]; unavailable: string[]; ambiguous?: string[]; now: number;
 }) {
   const statements: D1PreparedStatement[] = [];
   for (const postId of input.hydrated) statements.push(...settlePendingStatements(d1, input.ownerId, postId));
   for (const postId of input.unavailable) {
     statements.push(d1.prepare(`UPDATE import_pending SET status = 'unavailable', attempts = attempts + 1,
       last_error = 'not returned by X', updated_at = ? WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
+  }
+  for (const postId of input.ambiguous ?? []) {
+    statements.push(d1.prepare(`UPDATE import_pending SET attempts = attempts + 1, last_error = 'no result from X',
+      status = CASE WHEN attempts + 1 >= ${MAX_AMBIGUOUS_ATTEMPTS} THEN 'unavailable' ELSE status END, updated_at = ?
+      WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
   }
   statements.push(d1.prepare("DELETE FROM import_pending WHERE owner_id = ? AND post_id IN (SELECT post_id FROM bookmarks WHERE owner_id = ? AND source = 'x_api')")
     .bind(input.ownerId, input.ownerId));
@@ -294,10 +300,22 @@ export async function unavailableAmong(d1: D1Database, ownerId: string, postIds:
   return found;
 }
 
+export async function countPendingAmong(d1: D1Database, ownerId: string, postIds: string[]) {
+  let total = 0;
+  for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
+    const slice = postIds.slice(index, index + PLACEHOLDER_BATCH);
+    const result = await d1.prepare(
+      `SELECT COUNT(*) AS n FROM import_pending WHERE owner_id = ? AND status = 'pending' AND post_id IN (${slice.map(() => '?').join(',')})`,
+    ).bind(ownerId, ...slice).first<{ n: number }>();
+    total += Number(result?.n ?? 0);
+  }
+  return total;
+}
+
 export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {
   const result = await d1.prepare(`SELECT p.post_id FROM import_pending p WHERE p.owner_id = ? AND p.status = 'pending'
     AND ${NOT_STORED_FROM_API}
-    ORDER BY p.created_at ASC, p.post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
+    ORDER BY p.attempts ASC, p.created_at ASC, p.post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
   return result.results.map((row) => row.post_id);
 }
 
