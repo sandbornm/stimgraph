@@ -188,4 +188,13 @@ describe('runImport', () => {
     const done = await runImport(d1, { ...base, ownerId: 'check', rows, hydratedRows: [], queue: [], resumeRunId: failed.runId });
     assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: done.runId }), false);
   });
+
+  it('does not count an id X just marked unavailable as pending in run history', async () => {
+    await live('hist');
+    const outcome = await runImport(d1, { ...base, ownerId: 'hist', rows: [], hydratedRows: [hydrated('895001')], idsOnly: ['895001', '895002', '895003'],
+      queue: queued(['895001', '895002', '895003']), unavailableIds: ['895002'] });
+    const run = await d1.prepare('SELECT pending, hydrated FROM import_runs WHERE id = ?').bind(outcome.runId).first<{ pending: number; hydrated: number }>();
+    assert.deepEqual({ ...run }, { pending: 1, hydrated: 1 });
+    assert.equal((await readBookmarkCoverage(d1, 'hist', 800)).pendingHydration, 1);
+  });
 });

@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
 
   const hydration = attempt.length && session
     ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
-    : { rows: [] as ImportRow[], missing: [] as string[], remaining: [] as string[], error: undefined as string | undefined };
+    : { rows: [] as ImportRow[], missing: [] as string[], ambiguous: [] as string[], remaining: [] as string[], error: undefined as string | undefined };
   const hydratedIds = hydration.rows.map((row) => row.postId);
 
   const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
       attempted: attempt.length,
       hydrated: hydratedIds.length,
       unavailable: hydration.missing.length,
-      remaining: Math.max(0, candidates.length - attempt.length) + hydration.remaining.length,
+      remaining: Math.max(0, candidates.length - attempt.length) + hydration.remaining.length + hydration.ambiguous.length,
       error: hydration.error,
     },
     coverage: overview.coverage,

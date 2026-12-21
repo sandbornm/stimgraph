@@ -166,4 +166,24 @@ describe('url and id lists', () => {
       assert.equal(parsed.rows[0].text, 'captured words');
     }
   });
+
+  it('rejects ids longer than a post id so one bad value cannot stall a hydration batch', () => {
+    const parsed = parseImportPayload('123456789\n1234567890123456789012345\n0123');
+    assert.deepEqual(parsed.idsOnly, ['123456789']);
+    assert.equal(parsed.skipped, 2);
+  });
+
+  it('merges the richest fields of duplicate records in either order', () => {
+    const archived = '{"bookmark":{"tweetId":"123456789","fullText":"the long archived text","entities":{"urls":[{"expanded_url":"https://example.com/a"}]},"username":"ada","author_id":"11"}}';
+    const captured = '{"id":"123456789","text":"short"}';
+    for (const items of [[archived, captured], [captured, archived]]) {
+      const parsed = parseImportPayload('[' + items.join(',') + ']');
+      const [merged] = parsed.rows;
+      assert.equal(merged.source, 'capture');
+      assert.equal(merged.text, 'the long archived text');
+      assert.equal(merged.authorId, '11');
+      assert.equal(merged.authorUsername, 'ada');
+      assert.deepEqual(merged.entities, { urls: [{ expanded_url: 'https://example.com/a' }] });
+    }
+  });
 });

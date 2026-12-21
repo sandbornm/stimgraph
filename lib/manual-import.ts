@@ -48,7 +48,7 @@ const URL_KEYS = ['expandedUrl', 'expanded_url', 'tweetUrl', 'tweet_url', 'perma
 const LIST_KEYS = ['data', 'bookmarks', 'tweets', 'posts', 'items', 'results'];
 const ARCHIVE_PREFIX = /^window\.YTD\.[A-Za-z0-9_.]+\s*=\s*/;
 const STATUS_URL = /^https?:\/\/(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/(?:([A-Za-z0-9_]{1,15})|i(?:\/web)?)\/status(?:es)?\/(\d{1,25})(?:[/?#]|$)/i;
-const POST_ID = /^\d{1,25}$/;
+const POST_ID = /^[1-9]\d{0,18}$/;
 const HANDLE = /^[A-Za-z0-9_]{1,15}$/;
 
 export function sourceRank(source: ImportSource) {
@@ -168,6 +168,31 @@ function bookmarkedAtOf(post: Obj, raw: Obj) {
     ?? raw.bookmarked_at ?? raw.bookmarkedAt);
 }
 
+function authorQuality(row: ImportRow) {
+  if (POST_ID.test(row.authorId)) return 3;
+  return row.authorId.startsWith('handle:') ? 2 : 1;
+}
+
+function mergeRows(existing: ImportRow, incoming: ImportRow): ImportRow {
+  const [base, other] = prefersIncoming(existing, incoming) ? [incoming, existing] : [existing, incoming];
+  const author = authorQuality(other) > authorQuality(base) ? other : base;
+  const longerJson = <T extends object>(a: T, b: T): T => JSON.stringify(b).length > JSON.stringify(a).length ? b : a;
+  return {
+    ...base,
+    authorId: author.authorId,
+    authorUsername: author.authorUsername,
+    authorName: author.authorName,
+    authorProfileImageUrl: author.authorProfileImageUrl ?? base.authorProfileImageUrl ?? other.authorProfileImageUrl,
+    text: other.text.length > base.text.length ? other.text : base.text,
+    createdAt: base.createdAt ?? other.createdAt,
+    language: base.language ?? other.language,
+    entities: longerJson(base.entities, other.entities),
+    metrics: longerJson(base.metrics, other.metrics),
+    hashtags: [...new Set([...base.hashtags, ...other.hashtags])],
+    bookmarkedAt: base.bookmarkedAt ?? other.bookmarkedAt,
+  };
+}
+
 function prefersIncoming(existing: ImportRow, incoming: ImportRow) {
   if (sourceRank(incoming.source) !== sourceRank(existing.source)) return sourceRank(incoming.source) > sourceRank(existing.source);
   return needsAuthorHydration(existing) && !needsAuthorHydration(incoming);
@@ -284,9 +309,7 @@ function collect(items: Json[], format: ImportFormat, context: NormalizeContext,
     const existing = rows.get(normalized.row.postId);
     if (existing) {
       result.duplicates += 1;
-      const keep = prefersIncoming(existing, normalized.row) ? normalized.row : existing;
-      const other = keep === existing ? normalized.row : existing;
-      rows.set(keep.postId, keep.bookmarkedAt === undefined && other.bookmarkedAt !== undefined ? { ...keep, bookmarkedAt: other.bookmarkedAt } : keep);
+      rows.set(existing.postId, mergeRows(existing, normalized.row));
       return;
     }
     const earlier = times.get(normalized.row.postId);

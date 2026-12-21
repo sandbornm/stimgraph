@@ -63,4 +63,14 @@ describe('hydratePosts', () => {
     assert.equal(result.error, 'network_error');
     assert.deepEqual(result.remaining, ['1']);
   });
+
+  it('keeps ids X neither returned nor reported as errors out of the missing list', async () => {
+    const fetchImpl = (async () => Response.json({
+      data: [{ id: '1', text: 'one', author_id: '9' }],
+      errors: [{ resource_id: '2', value: '2' }],
+    })) as unknown as typeof fetch;
+    const result = await hydratePosts({ accessToken: 'tok', postIds: ['1', '2', '3'], fetchImpl });
+    assert.deepEqual(result.missing, ['2']);
+    assert.deepEqual(result.ambiguous, ['3']);
+  });
 });
