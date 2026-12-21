@@ -41,6 +41,15 @@ async function fingerprintOf(rows: ImportRow[], idsOnly: string[], idTimes: Reco
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export async function resumeMismatch(d1: D1Database, input: {
+  ownerId: string; rows: ImportRow[]; idsOnly: string[]; idTimes: Record<string, number>; resumeRunId?: string;
+}) {
+  if (!input.resumeRunId) return false;
+  const previous = await loadImportRun(d1, input.ownerId, input.resumeRunId);
+  if (!previous || previous.status === 'complete') return false;
+  return previous.fingerprint !== await fingerprintOf(input.rows, input.idsOnly, input.idTimes);
+}
+
 export async function runImport(d1: D1Database, input: BookmarkImportInput): Promise<BookmarkImportOutcome> {
   const now = Date.now();
   const previous = input.resumeRunId ? await loadImportRun(d1, input.ownerId, input.resumeRunId) : null;

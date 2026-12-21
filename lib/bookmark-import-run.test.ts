@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { runImport } from './bookmark-import-run.ts';
+import { resumeMismatch, runImport } from './bookmark-import-run.ts';
 import { applyImportRows, existingForSync, settlePendingStatements, listPendingHydration, readBookmarkCoverage, startImportRun } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { createTestD1 } from './test-d1.ts';
@@ -58,7 +58,7 @@ describe('runImport', () => {
     for (const name of readdirSync('drizzle').filter((entry) => entry.endsWith('.sql')).sort()) {
       await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
     }
-    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept', 'mismatch', 'textless', 'sync', 'meta', 'known', 'settle']) await live(owner);
+    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept', 'mismatch', 'textless', 'sync', 'meta', 'known', 'settle', 'check']) await live(owner);
   });
 
   it('loses no id when a write fails after the first chunk of a hydrated id list', async () => {
@@ -175,5 +175,17 @@ describe('runImport', () => {
     await d1.batch(settlePendingStatements(d1, 'settle', '880002'));
     assert.equal((await stored('settle', '880002'))?.bookmarked_at, 222);
     assert.equal(Number((await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE post_id = '880002'").first<{ n: number }>())?.n), 0);
+  });
+
+  it('detects a mismatched upload before any hydration work, and never for a fresh or finished run', async () => {
+    const rows = Array.from({ length: 50 }, (_, index) => row(String(890001 + index)));
+    const failed = await runImport(failingAfter(1), { ...base, ownerId: 'check', rows, hydratedRows: [], queue: [] });
+    const input = { ownerId: 'check', rows, idsOnly: [] as string[], idTimes: {} as Record<string, number> };
+    assert.equal(await resumeMismatch(d1, { ...input, resumeRunId: failed.runId }), false);
+    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: failed.runId }), true);
+    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1) }), false);
+    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: 'no-such-run' }), false);
+    const done = await runImport(d1, { ...base, ownerId: 'check', rows, hydratedRows: [], queue: [], resumeRunId: failed.runId });
+    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: done.runId }), false);
   });
 });

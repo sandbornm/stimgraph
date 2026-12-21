@@ -155,4 +155,15 @@ describe('url and id lists', () => {
       assert.deepEqual(parsed.idTimes, {});
     }
   });
+
+  it('prefers the higher-ranked source for a duplicate post whatever the upload order', () => {
+    const archived = '{"bookmark":{"tweetId":"123456789","fullText":"archived words"}}';
+    const captured = '{"id":"123456789","text":"captured words"}';
+    for (const items of [[archived, captured], [captured, archived]]) {
+      const parsed = parseImportPayload('[' + items.join(',') + ']');
+      assert.equal(parsed.rows.length, 1);
+      assert.equal(parsed.rows[0].source, 'capture');
+      assert.equal(parsed.rows[0].text, 'captured words');
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { filterNonApiIds, loadImportOverview, loadPendingHydrationIds, runBookmarkImport } from '@/db/bookmark-import';
+import { dropUnavailableIds, filterNonApiIds, loadImportOverview, loadPendingHydrationIds, runBookmarkImport, uploadMismatchesRun } from '@/db/bookmark-import';
 import { withLiveOwner } from '@/lib/live-owner-bind';
 import {
   MAX_IMPORT_BYTES,
@@ -63,13 +63,18 @@ export async function POST(request: NextRequest) {
       { status: 400, headers });
   }
 
+  if (await uploadMismatchesRun({ ownerId, rows: parsed.rows, idsOnly: parsed.idsOnly, idTimes: parsed.idTimes, resumeRunId: resumeParam ?? undefined })) {
+    return NextResponse.json({ error: 'This upload differs from the run being resumed. Send the original file or start a new import.' },
+      { status: 409, headers });
+  }
+
   const active = hydrateMode === 'off' ? null : await getActiveXSession(request);
   const session = active && active.session.profile.id === ownerId ? active.session : null;
 
   const wantsAuthor = parsed.rows.filter(needsAuthorHydration).map((row) => row.postId);
   const fromPayload = await filterNonApiIds(ownerId, [...parsed.idsOnly, ...wantsAuthor]);
   const carried = hydrateMode === 'off' ? [] : await loadPendingHydrationIds(ownerId, MAX_HYDRATE_PER_REQUEST);
-  const candidates = [...new Set([...fromPayload, ...carried])];
+  const candidates = [...new Set([...await dropUnavailableIds(ownerId, fromPayload), ...carried])];
   const attempt = session ? candidates.slice(0, MAX_HYDRATE_PER_REQUEST) : [];
 
   const hydration = attempt.length && session

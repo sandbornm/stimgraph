@@ -168,6 +168,11 @@ function bookmarkedAtOf(post: Obj, raw: Obj) {
     ?? raw.bookmarked_at ?? raw.bookmarkedAt);
 }
 
+function prefersIncoming(existing: ImportRow, incoming: ImportRow) {
+  if (sourceRank(incoming.source) !== sourceRank(existing.source)) return sourceRank(incoming.source) > sourceRank(existing.source);
+  return needsAuthorHydration(existing) && !needsAuthorHydration(incoming);
+}
+
 export function normalizeItem(raw: Json, context: NormalizeContext): NormalizedItem {
   if (typeof raw === 'string' || typeof raw === 'number') {
     const found = postIdFromString(String(raw));
@@ -279,7 +284,7 @@ function collect(items: Json[], format: ImportFormat, context: NormalizeContext,
     const existing = rows.get(normalized.row.postId);
     if (existing) {
       result.duplicates += 1;
-      const keep = needsAuthorHydration(existing) && !needsAuthorHydration(normalized.row) ? normalized.row : existing;
+      const keep = prefersIncoming(existing, normalized.row) ? normalized.row : existing;
       const other = keep === existing ? normalized.row : existing;
       rows.set(keep.postId, keep.bookmarkedAt === undefined && other.bookmarkedAt !== undefined ? { ...keep, bookmarkedAt: other.bookmarkedAt } : keep);
       return;

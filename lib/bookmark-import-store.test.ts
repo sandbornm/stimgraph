@@ -13,6 +13,7 @@ import {
   readBookmarkCoverage,
   resolvePendingHydration,
   startImportRun,
+  unavailableAmong,
 } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { createTestD1 } from './test-d1.ts';
@@ -177,5 +178,32 @@ describe('bookmark import storage', () => {
     const empty = await readBookmarkCoverage(d1, 'nobody', 800);
     assert.equal(empty.totalStored, 0);
     assert.equal(empty.beyondXWindow, 0);
+  });
+
+  it('keeps the richer text, author, and entities when a sparse capture upgrades a complete archive row', async () => {
+    await live('sparse');
+    const complete = row('900101', { authorId: '77', authorUsername: 'grace', authorName: 'Grace Hopper', text: 'The full archived text of the post',
+      entities: { urls: [{ expanded_url: 'https://example.com/a' }] }, metrics: { like_count: 4 }, source: 'archive' });
+    await run('sparse', 'sparse-1', [complete]);
+    const sparse = row('900101', { authorId: 'unknown', authorUsername: 'unknown', authorName: 'Unknown author', text: 'short', source: 'capture' });
+    const second = await run('sparse', 'sparse-2', [sparse]);
+    assert.equal(second.upgraded, 1);
+    const after = await stored('sparse', '900101');
+    assert.equal(after?.source, 'capture');
+    assert.equal(after?.text, 'The full archived text of the post');
+    assert.equal(after?.author_id, '77');
+    assert.equal(after?.author_name, 'Grace Hopper');
+    assert.equal(after?.entities_json, JSON.stringify({ urls: [{ expanded_url: 'https://example.com/a' }] }));
+    const api = row('900101', { authorId: '88', authorUsername: 'g', authorName: 'G', text: 'api', source: 'x_api' });
+    await run('sparse', 'sparse-3', [api]);
+    const final = await stored('sparse', '900101');
+    assert.deepEqual([final?.source, final?.text, final?.author_id], ['x_api', 'api', '88']);
+  });
+
+  it('lists ids X already reported unavailable so a repeated upload does not retry them', async () => {
+    await live('gone');
+    await queuePendingHydration(d1, { ownerId: 'gone', runId: 'gone-1', items: ['1', '2', '3'].map((postId) => ({ postId })), now: NOW });
+    await resolvePendingHydration(d1, { ownerId: 'gone', hydrated: [], unavailable: ['1', '2'], now: NOW });
+    assert.deepEqual([...await unavailableAmong(d1, 'gone', ['1', '2', '3', '4'])].sort(), ['1', '2']);
   });
 });

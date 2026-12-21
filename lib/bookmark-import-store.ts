@@ -50,6 +50,16 @@ const BACKFILL_FIRST_SEEN_SQL = `UPDATE bookmarks SET first_seen_at = COALESCE(
     synced_at)
   WHERE first_seen_at IS NULL`;
 
+function authorRankSql(column: string) {
+  return `CASE WHEN ${column} GLOB '[0-9]*' THEN 3 WHEN ${column} LIKE 'handle:%' THEN 2 ELSE 1 END`;
+}
+
+const KEEP_INCOMING_AUTHOR = `(excluded.source = 'x_api' OR ${authorRankSql('excluded.author_id')} >= ${authorRankSql('bookmarks.author_id')})`;
+
+function longerOrApi(column: string) {
+  return `(excluded.source = 'x_api' OR length(excluded.${column}) >= length(bookmarks.${column}))`;
+}
+
 function rankSql(column: string) {
   return `CASE ${column} WHEN 'x_api' THEN 3 WHEN 'capture' THEN 2 ELSE 1 END`;
 }
@@ -185,15 +195,17 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       COALESCE(?, (SELECT p.bookmarked_at FROM import_pending p WHERE p.owner_id = ? AND p.post_id = ?)))
     ON CONFLICT(owner_id, post_id) DO UPDATE SET
-      author_id = excluded.author_id,
-      author_username = excluded.author_username,
-      author_name = excluded.author_name,
-      author_profile_image_url = excluded.author_profile_image_url,
-      text = excluded.text,
+      author_id = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_id ELSE bookmarks.author_id END,
+      author_username = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_username ELSE bookmarks.author_username END,
+      author_name = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_name ELSE bookmarks.author_name END,
+      author_profile_image_url = CASE WHEN ${KEEP_INCOMING_AUTHOR}
+        THEN COALESCE(excluded.author_profile_image_url, bookmarks.author_profile_image_url)
+        ELSE COALESCE(bookmarks.author_profile_image_url, excluded.author_profile_image_url) END,
+      text = CASE WHEN ${longerOrApi('text')} THEN excluded.text ELSE bookmarks.text END,
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      entities_json = excluded.entities_json,
-      metrics_json = excluded.metrics_json,
+      entities_json = CASE WHEN ${longerOrApi('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      metrics_json = CASE WHEN ${longerOrApi('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = excluded.source,
       bookmarked_at = COALESCE(bookmarks.bookmarked_at, excluded.bookmarked_at)
@@ -268,6 +280,18 @@ export async function existingForSync(d1: D1Database, ownerId: string, postIds: 
     }
   }
   return { found, needsObservation };
+}
+
+export async function unavailableAmong(d1: D1Database, ownerId: string, postIds: string[]) {
+  const found = new Set<string>();
+  for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
+    const slice = postIds.slice(index, index + PLACEHOLDER_BATCH);
+    const result = await d1.prepare(
+      `SELECT post_id FROM import_pending WHERE owner_id = ? AND status = 'unavailable' AND post_id IN (${slice.map(() => '?').join(',')})`,
+    ).bind(ownerId, ...slice).all<{ post_id: string }>();
+    for (const row of result.results) found.add(row.post_id);
+  }
+  return found;
 }
 
 export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {
