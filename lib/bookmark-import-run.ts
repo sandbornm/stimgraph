@@ -1,4 +1,5 @@
 import {
+  applyBookmarkTimes,
   applyImportRows,
   finishImportRun,
   loadImportRun,
@@ -17,6 +18,7 @@ export type BookmarkImportInput = {
   hydratedRows: ImportRow[];
   skipped: number;
   idsOnly: string[];
+  idTimes: Record<string, number>;
   queue: Array<{ postId: string; bookmarkedAt?: number }>;
   unavailableIds: string[];
   resumeRunId?: string;
@@ -33,8 +35,8 @@ export type BookmarkImportOutcome = {
   resumedFrom: number;
 };
 
-async function fingerprintOf(rows: ImportRow[], idsOnly: string[]) {
-  const bytes = new TextEncoder().encode(JSON.stringify([rows.map((row) => [row.postId, row.source, row.text]), idsOnly]));
+async function fingerprintOf(rows: ImportRow[], idsOnly: string[], idTimes: Record<string, number>) {
+  const bytes = new TextEncoder().encode(JSON.stringify([rows, idsOnly, idTimes]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -42,7 +44,7 @@ async function fingerprintOf(rows: ImportRow[], idsOnly: string[]) {
 export async function runImport(d1: D1Database, input: BookmarkImportInput): Promise<BookmarkImportOutcome> {
   const now = Date.now();
   const previous = input.resumeRunId ? await loadImportRun(d1, input.ownerId, input.resumeRunId) : null;
-  const fingerprint = await fingerprintOf(input.rows, input.idsOnly);
+  const fingerprint = await fingerprintOf(input.rows, input.idsOnly, input.idTimes);
   const unfinished = previous && previous.status !== 'complete' ? previous : null;
   if (unfinished && unfinished.fingerprint !== fingerprint) {
     return { runId: unfinished.id, status: 'failed', error: 'resume_mismatch', inserted: 0, upgraded: 0, unchanged: 0,
@@ -57,6 +59,7 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
   try {
     await queuePendingHydration(d1, { ownerId: input.ownerId, runId, items: input.queue, now });
     const applied = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: input.rows, startIndex, now });
+    await applyBookmarkTimes(d1, input.ownerId, input.idTimes);
     const bookmarkedAt = new Map(input.rows.flatMap((row) => row.bookmarkedAt === undefined ? [] : [[row.postId, row.bookmarkedAt] as const]));
     const hydratedRows = input.hydratedRows.map((row) => row.bookmarkedAt === undefined && bookmarkedAt.has(row.postId)
       ? { ...row, bookmarkedAt: bookmarkedAt.get(row.postId) }

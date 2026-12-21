@@ -182,7 +182,8 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
   return d1.prepare(`INSERT INTO bookmarks (
       owner_id, post_id, author_id, author_username, author_name, author_profile_image_url, text, created_at, language,
       entities_json, metrics_json, synced_at, source, first_seen_at, bookmarked_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      COALESCE(?, (SELECT p.bookmarked_at FROM import_pending p WHERE p.owner_id = ? AND p.post_id = ?)))
     ON CONFLICT(owner_id, post_id) DO UPDATE SET
       author_id = excluded.author_id,
       author_username = excluded.author_username,
@@ -199,7 +200,7 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
     WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')}`).bind(
     ownerId, row.postId, row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl ?? null, row.text,
     row.createdAt ?? null, row.language ?? null, JSON.stringify(row.entities), JSON.stringify(row.metrics), now,
-    row.source, now, row.bookmarkedAt ?? null,
+    row.source, now, row.bookmarkedAt ?? null, ownerId, row.postId,
   );
 }
 
@@ -217,16 +218,29 @@ export async function queuePendingHydration(d1: D1Database, input: {
   }
 }
 
+export function settlePendingStatements(d1: D1Database, ownerId: string, postId: string) {
+  return [
+    d1.prepare(`UPDATE bookmarks SET bookmarked_at = (SELECT p.bookmarked_at FROM import_pending p
+      WHERE p.owner_id = bookmarks.owner_id AND p.post_id = bookmarks.post_id)
+      WHERE owner_id = ? AND post_id = ? AND bookmarked_at IS NULL`).bind(ownerId, postId),
+    d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(ownerId, postId),
+  ];
+}
+
+export async function applyBookmarkTimes(d1: D1Database, ownerId: string, times: Record<string, number>) {
+  const entries = Object.entries(times);
+  for (let index = 0; index < entries.length; index += IMPORT_CHUNK_ROWS) {
+    await d1.batch(entries.slice(index, index + IMPORT_CHUNK_ROWS).map(([postId, bookmarkedAt]) => d1.prepare(
+      'UPDATE bookmarks SET bookmarked_at = ? WHERE owner_id = ? AND post_id = ? AND bookmarked_at IS NULL',
+    ).bind(bookmarkedAt, ownerId, postId)));
+  }
+}
+
 export async function resolvePendingHydration(d1: D1Database, input: {
   ownerId: string; hydrated: string[]; unavailable: string[]; now: number;
 }) {
   const statements: D1PreparedStatement[] = [];
-  for (const postId of input.hydrated) {
-    statements.push(d1.prepare(`UPDATE bookmarks SET bookmarked_at = (SELECT p.bookmarked_at FROM import_pending p
-      WHERE p.owner_id = bookmarks.owner_id AND p.post_id = bookmarks.post_id)
-      WHERE owner_id = ? AND post_id = ? AND bookmarked_at IS NULL`).bind(input.ownerId, postId));
-    statements.push(d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(input.ownerId, postId));
-  }
+  for (const postId of input.hydrated) statements.push(...settlePendingStatements(d1, input.ownerId, postId));
   for (const postId of input.unavailable) {
     statements.push(d1.prepare(`UPDATE import_pending SET status = 'unavailable', attempts = attempts + 1,
       last_error = 'not returned by X', updated_at = ? WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));

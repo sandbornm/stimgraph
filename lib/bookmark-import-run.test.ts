@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { runImport } from './bookmark-import-run.ts';
-import { applyImportRows, existingForSync, listPendingHydration, readBookmarkCoverage, startImportRun } from './bookmark-import-store.ts';
+import { applyImportRows, existingForSync, settlePendingStatements, listPendingHydration, readBookmarkCoverage, startImportRun } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { createTestD1 } from './test-d1.ts';
 
@@ -47,7 +47,7 @@ async function stored(ownerId: string, postId: string) {
     .first<{ source: string; bookmarked_at: number | null }>();
 }
 
-const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[], idsOnly: [] as string[] };
+const base = { format: 'ids', label: null, skipped: 0, unavailableIds: [] as string[], idsOnly: [] as string[], idTimes: {} as Record<string, number> };
 
 function queued(ids: string[]) {
   return ids.map((postId) => ({ postId }));
@@ -58,7 +58,7 @@ describe('runImport', () => {
     for (const name of readdirSync('drizzle').filter((entry) => entry.endsWith('.sql')).sort()) {
       await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
     }
-    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept', 'mismatch', 'textless', 'sync']) await live(owner);
+    for (const owner of ['ids', 'cursor', 'online', 'offline', 'swept', 'mismatch', 'textless', 'sync', 'meta', 'known', 'settle']) await live(owner);
   });
 
   it('loses no id when a write fails after the first chunk of a hydrated id list', async () => {
@@ -142,5 +142,38 @@ describe('runImport', () => {
     const result = await existingForSync(d1, 'sync', ['850001', '850002', '850003', '850004']);
     assert.deepEqual([...result.found].sort(), ['850001', '850002', '850003']);
     assert.deepEqual([...result.needsObservation].sort(), ['850001', '850002']);
+  });
+
+  it('rejects a resume when only a timestamp in the upload changed', async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => row(String(860001 + index), { bookmarkedAt: 1000 + index }));
+    const failed = await runImport(failingAfter(1), { ...base, ownerId: 'meta', rows, hydratedRows: [], queue: [] });
+    assert.equal(failed.status, 'failed');
+    const edited = rows.map((entry, index) => index === 90 ? { ...entry, bookmarkedAt: 9 } : entry);
+    const rejected = await runImport(d1, { ...base, ownerId: 'meta', rows: edited, hydratedRows: [], queue: [], resumeRunId: failed.runId });
+    assert.equal(rejected.error, 'resume_mismatch');
+    const withIdTime = await runImport(failingAfter(1), { ...base, ownerId: 'meta', rows, hydratedRows: [], queue: [], idsOnly: ['860500'], idTimes: { '860500': 1 } });
+    const changedIdTime = await runImport(d1, { ...base, ownerId: 'meta', rows, hydratedRows: [], queue: [], idsOnly: ['860500'], idTimes: { '860500': 2 }, resumeRunId: withIdTime.runId });
+    assert.equal(changedIdTime.error, 'resume_mismatch');
+  });
+
+  it('stores the time of a timestamped id record for a bookmark the API already holds', async () => {
+    await runImport(d1, { ...base, ownerId: 'known', rows: [], hydratedRows: [hydrated('870001')], queue: [] });
+    assert.equal((await stored('known', '870001'))?.bookmarked_at, null);
+    await runImport(d1, { ...base, ownerId: 'known', rows: [], hydratedRows: [], queue: [], idsOnly: ['870001'], idTimes: { '870001': 4242 } });
+    assert.equal((await stored('known', '870001'))?.bookmarked_at, 4242);
+  });
+
+  it('copies a queued bookmark time in the same write that stores the API row, for hydration and for sync', async () => {
+    await runImport(d1, { ...base, ownerId: 'settle', rows: [], hydratedRows: [], idsOnly: ['880001', '880002'],
+      queue: [{ postId: '880001', bookmarkedAt: 111 }, { postId: '880002', bookmarkedAt: 222 }] });
+    await startImportRun(d1, { id: 'direct', ownerId: 'settle', format: 'ids', label: null, total: 1, skipped: 0, now: NOW });
+    await applyImportRows(d1, { ownerId: 'settle', runId: 'direct', rows: [hydrated('880001')], now: NOW, trackCursor: false });
+    assert.equal((await stored('settle', '880001'))?.bookmarked_at, 111);
+
+    await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, entities_json, metrics_json, synced_at, source, first_seen_at)
+      VALUES ('settle', '880002', '1', 'a', 'A', 't', '{}', '{}', 1, 'x_api', 1)`).run();
+    await d1.batch(settlePendingStatements(d1, 'settle', '880002'));
+    assert.equal((await stored('settle', '880002'))?.bookmarked_at, 222);
+    assert.equal(Number((await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE post_id = '880002'").first<{ n: number }>())?.n), 0);
   });
 });

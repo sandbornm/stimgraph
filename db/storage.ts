@@ -4,7 +4,7 @@ import { ACTIVITY_SCHEMA } from './activity';
 import { visibleBookmarksSql, visibleBookmarkTopicsSql } from './agent-bookmark-queries';
 import { JEV_SCHEMA } from './jev-schema';
 import { withOwnerWork } from '@/lib/owner-work';
-import { ensureImportSchema, existingForSync, hashtagTopicId as topicId } from '@/lib/bookmark-import-store';
+import { ensureImportSchema, existingForSync, hashtagTopicId as topicId, settlePendingStatements } from '@/lib/bookmark-import-store';
 import { parseCapsule, type GraphCapsule } from '@/lib/capsule';
 import type { FeedProbe } from '@/lib/rss-probe';
 import { hostFromUrl, urlsFromBookmark } from '@/lib/rss-probe';
@@ -499,7 +499,7 @@ export async function storeBookmarks({
     statements.push(d1.prepare(`INSERT OR IGNORE INTO bookmark_observations
       (owner_id, post_id, observed_at) VALUES (?, ?, ?)`)
       .bind(owner.id, bookmark.postId, now));
-    statements.push(d1.prepare('DELETE FROM import_pending WHERE owner_id = ? AND post_id = ?').bind(owner.id, bookmark.postId));
+    statements.push(...settlePendingStatements(d1, owner.id, bookmark.postId));
 
     for (const hashtag of bookmark.hashtags) {
       const id = topicId(hashtag);

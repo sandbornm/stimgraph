@@ -9,6 +9,7 @@ import {
   type ImportRow,
   type ParsedImport,
 } from '@/lib/manual-import';
+import { requestOrigin } from '@/lib/request-origin';
 import { readTextWithinLimit } from '@/lib/read-limited-body';
 import { resolveOwnerId } from '@/lib/owner-request';
 import { getActiveXSession, withRenewedSession } from '@/lib/x-auth-server';
@@ -38,6 +39,11 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const ownerId = await resolveOwnerId(request);
   if (!ownerId) return NextResponse.json({ error: 'An authenticated owner is required.' }, { status: 401, headers });
+
+  const origin = request.headers.get('origin');
+  const site = request.headers.get('sec-fetch-site');
+  const foreign = origin ? origin !== requestOrigin(request) : site === 'cross-site' || site === 'same-site';
+  if (foreign) return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers });
 
   const params = request.nextUrl.searchParams;
   const hydrateMode = params.get('hydrate') === 'off' ? 'off' : params.get('hydrate') === 'only' ? 'only' : 'auto';
@@ -79,6 +85,7 @@ export async function POST(request: NextRequest) {
     hydratedRows: hydration.rows,
     skipped: parsed.skipped,
     idsOnly: parsed.idsOnly,
+    idTimes: parsed.idTimes,
     queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: parsed.idTimes[postId] })),
     unavailableIds: hydration.missing,
     resumeRunId: resumeParam ?? undefined,

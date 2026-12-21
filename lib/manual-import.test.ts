@@ -144,4 +144,15 @@ describe('url and id lists', () => {
     assert.deepEqual(parsed.idsOnly, ['1234567890123456789']);
     assert.deepEqual(parsed.idTimes, { '1234567890123456789': Date.parse('2024-05-01T00:00:00.000Z') });
   });
+
+  it('keeps a textless record timestamp when a full capture of the same post is in the upload, in either order', () => {
+    const textless = '{"id":"123456789","bookmarked_at":"2024-05-01T00:00:00Z"}';
+    const full = '{"id":"123456789","text":"hello","username":"ada","author_id":"11"}';
+    for (const items of [[textless, full], [full, textless]]) {
+      const parsed = parseImportPayload('[' + items.join(',') + ']');
+      assert.equal(parsed.rows.length, 1);
+      assert.equal(parsed.rows[0].bookmarkedAt, Date.parse('2024-05-01T00:00:00Z'));
+      assert.deepEqual(parsed.idTimes, {});
+    }
+  });
 });

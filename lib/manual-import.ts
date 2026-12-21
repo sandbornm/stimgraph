@@ -257,6 +257,7 @@ function emptyResult(format: ImportFormat): ParsedImport {
 function collect(items: Json[], format: ImportFormat, context: NormalizeContext, result: ParsedImport) {
   const rows = new Map<string, ImportRow>();
   const ids = new Set<string>();
+  const times = new Map<string, number>();
   items.forEach((item, index) => {
     const normalized = normalizeItem(item, context);
     if (normalized.kind === 'invalid') {
@@ -266,20 +267,29 @@ function collect(items: Json[], format: ImportFormat, context: NormalizeContext,
     }
     if (normalized.kind === 'id') {
       if (ids.has(normalized.postId) || rows.has(normalized.postId)) result.duplicates += 1;
+      const held = rows.get(normalized.postId);
+      if (held) {
+        if (held.bookmarkedAt === undefined && normalized.bookmarkedAt !== undefined) rows.set(held.postId, { ...held, bookmarkedAt: normalized.bookmarkedAt });
+        return;
+      }
       ids.add(normalized.postId);
-      if (normalized.bookmarkedAt !== undefined && result.idTimes[normalized.postId] === undefined) result.idTimes[normalized.postId] = normalized.bookmarkedAt;
+      if (normalized.bookmarkedAt !== undefined && times.get(normalized.postId) === undefined) times.set(normalized.postId, normalized.bookmarkedAt);
       return;
     }
     const existing = rows.get(normalized.row.postId);
     if (existing) {
       result.duplicates += 1;
-      if (needsAuthorHydration(existing) && !needsAuthorHydration(normalized.row)) rows.set(normalized.row.postId, normalized.row);
+      const keep = needsAuthorHydration(existing) && !needsAuthorHydration(normalized.row) ? normalized.row : existing;
+      const other = keep === existing ? normalized.row : existing;
+      rows.set(keep.postId, keep.bookmarkedAt === undefined && other.bookmarkedAt !== undefined ? { ...keep, bookmarkedAt: other.bookmarkedAt } : keep);
       return;
     }
-    rows.set(normalized.row.postId, normalized.row);
+    const earlier = times.get(normalized.row.postId);
+    rows.set(normalized.row.postId, normalized.row.bookmarkedAt === undefined && earlier !== undefined ? { ...normalized.row, bookmarkedAt: earlier } : normalized.row);
   });
   result.rows = [...rows.values()];
   result.idsOnly = [...ids].filter((postId) => !rows.has(postId));
+  result.idTimes = Object.fromEntries(result.idsOnly.flatMap((postId) => times.has(postId) ? [[postId, times.get(postId)!]] : []));
   result.format = format;
 }
 

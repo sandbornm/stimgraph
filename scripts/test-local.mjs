@@ -109,6 +109,9 @@ try {
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 128);
   assert.equal(db.prepare("SELECT text FROM bookmarks WHERE post_id = '1'").get().text, 'Synthetic bookmark 1');
   assert.equal(db.prepare("SELECT source FROM bookmarks WHERE post_id = '1'").get().source, 'x_api');
+  assert.equal((await importPost('', capture, { Origin: 'https://untrusted.invalid' })).status, 403);
+  assert.equal((await importPost('', capture, { 'Sec-Fetch-Site': 'same-site' })).status, 403);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 128);
   const repeated = await (await importPost('', capture)).json();
   assert.deepEqual([repeated.inserted, repeated.upgraded, repeated.unchanged], [0, 0, 4]);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 128);
