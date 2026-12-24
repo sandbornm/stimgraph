@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { Miniflare, Log, LogLevel } from 'miniflare';
 import { builtWorkerOptions } from './worker-options.mjs';
 
@@ -83,4 +86,62 @@ try {
   console.log('built Worker output check passed: demo page served, demo API guard active, and all ' + referenced.length + ' referenced client assets served with Worker-first routing');
 } finally {
   await mf.dispose();
+}
+
+const demoConfig = JSON.parse(readFileSync('wrangler.demo.json', 'utf8'));
+assert.equal(demoConfig.assets?.binding, 'ASSETS', 'wrangler.demo.json should bind static assets as ASSETS, which worker.ts reads');
+assert.equal(demoConfig.assets?.run_worker_first, true, 'wrangler.demo.json should route requests through the Worker first');
+
+async function freePort() {
+  return await new Promise((done, fail) => {
+    const server = createServer();
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  });
+}
+
+const port = await freePort();
+const origin = 'http://127.0.0.1:' + port;
+const wrangler = spawn(resolve('node_modules/.bin/wrangler'), ['dev', '--config', 'wrangler.demo.json', '--ip', '127.0.0.1', '--port', String(port)], {
+  stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
+});
+let wranglerLog = '';
+wrangler.stdout.on('data', (chunk) => { wranglerLog += chunk; });
+wrangler.stderr.on('data', (chunk) => { wranglerLog += chunk; });
+try {
+  let page;
+  for (let attempt = 0; attempt < 90; attempt++) {
+    if (wrangler.exitCode !== null) break;
+    try {
+      page = await fetch(origin + '/');
+      if (page.status === 200) break;
+    } catch {}
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  assert.ok(page && page.status === 200, 'wrangler dev with wrangler.demo.json should serve the demo page\n' + wranglerLog);
+  const html = await page.text();
+  assert.match(html, /<title>Stimgraph/, 'deployed demo page should have the Stimgraph title');
+  const guarded = await fetch(origin + '/api/data');
+  assert.equal(guarded.status, 403, 'deployed demo Worker should block /api/data');
+  const referenced = [...new Set([...html.matchAll(/(?:src|href)="([^"]*_next\/static\/[^"?]+\.(?:js|css)(?:\?[^"]*)?)"/g)].map((match) => match[1]))];
+  assert.ok(referenced.length > 0, 'deployed demo page should reference built client assets');
+  for (const asset of referenced) {
+    const url = new URL(asset, origin + '/');
+    assert.ok(url.pathname.startsWith('/_next/static/'), 'client asset URL is outside /_next/static/: ' + asset);
+    const assetResponse = await fetch(url.href);
+    assert.equal(assetResponse.status, 200, 'client asset should be served by the deployed demo config with Worker-first routing: ' + asset);
+    const type = assetResponse.headers.get('content-type') ?? '';
+    const expected = url.pathname.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
+    assert.match(type, expected, 'client asset has unexpected content type ' + type + ': ' + asset);
+    assert.equal(assetResponse.headers.get('x-content-type-options'), 'nosniff', 'demo asset response should carry the demo security headers: ' + asset);
+  }
+  const missing = await fetch(origin + '/_next/static/chunks/stimgraph-missing-asset.js');
+  assert.equal(missing.status, 404, 'a missing client asset should still return 404');
+  console.log('deployed demo config check passed: ' + referenced.length + ' referenced client assets served through wrangler.demo.json with Worker-first routing');
+} finally {
+  wrangler.kill('SIGTERM');
 }
