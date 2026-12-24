@@ -39,6 +39,10 @@ export const IMPORT_SCHEMA_STATEMENTS = [
     PRIMARY KEY (owner_id, post_id)
   )`,
   'CREATE INDEX IF NOT EXISTS idx_import_pending_owner_status ON import_pending(owner_id, status)',
+  `CREATE TABLE IF NOT EXISTS import_hydration_cooldowns (
+    owner_id TEXT PRIMARY KEY NOT NULL,
+    retry_at INTEGER NOT NULL
+  )`,
 ];
 
 export const BOOKMARK_IMPORT_COLUMNS = [
@@ -69,9 +73,44 @@ const UPDATE_AUTHOR = `author_id = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN exclud
         THEN COALESCE(excluded.author_profile_image_url, bookmarks.author_profile_image_url)
         ELSE COALESCE(bookmarks.author_profile_image_url, excluded.author_profile_image_url) END`;
 
+const ENTITY_KEYS = { urls: 'expanded_url', mentions: 'username', hashtags: 'tag', cashtags: 'tag' } as const;
+const ENTITIES_IMPORTED = "COALESCE(bookmarks.entities_imported, bookmarks.source IN ('archive', 'capture'))";
+
+function missingEntityEntries(from: string, to: string, kind: string, field: string) {
+  const key = (alias: string) => kind === 'urls'
+    ? `COALESCE(NULLIF(json_extract(${alias}.value, '$.expanded_url'), ''), json_extract(${alias}.value, '$.url'))`
+    : `json_extract(${alias}.value, '$.${field}')`;
+  return `SELECT entry.value FROM json_each(${from}, '$.${kind}') entry
+    WHERE entry.type = 'object' AND NOT EXISTS (
+      SELECT 1 FROM json_each(${to}, '$.${kind}') match
+      WHERE match.type = 'object' AND ${key('match')} = ${key('entry')}
+    )`;
+}
+
+const ENTITY_LISTS = Object.entries(ENTITY_KEYS);
+const STORED_ONLY_ENTITIES = ENTITY_LISTS.map(([kind, field]) =>
+  missingEntityEntries('bookmarks.entities_json', 'excluded.entities_json', kind, field));
+const HAS_STORED_ONLY_ENTITIES = `(${STORED_ONLY_ENTITIES.map((sql) => `EXISTS (${sql})`).join(' OR ')})`;
+
+function updateEntities(sync = false) {
+  const replace = sync ? '1' : atLeastAsLong('entities_json');
+  const patches = ENTITY_LISTS.map(([kind], index) => `SELECT '${kind}' AS kind, json_group_array(json(value)) AS entries FROM (
+      SELECT value FROM json_each(excluded.entities_json, '$.${kind}') WHERE type = 'object'
+      UNION ALL
+      ${STORED_ONLY_ENTITIES[index]}
+    ) HAVING EXISTS (${STORED_ONLY_ENTITIES[index]})`);
+  return `entities_json = CASE WHEN ${ENTITIES_IMPORTED}
+        THEN json_patch(excluded.entities_json, (SELECT json_group_object(kind, json(entries)) FROM (${patches.join(' UNION ALL ')})))
+        WHEN ${replace} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      entities_imported = CASE WHEN ${ENTITIES_IMPORTED} AND ${HAS_STORED_ONLY_ENTITIES} THEN 1
+        WHEN ${ENTITIES_IMPORTED} OR ${replace} THEN excluded.entities_imported ELSE bookmarks.entities_imported END`;
+}
+
 const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('bookmarks.author_id')}
   OR length(excluded.text) > length(bookmarks.text)
   OR length(excluded.entities_json) > length(bookmarks.entities_json)
+  OR (${ENTITIES_IMPORTED} AND (${ENTITY_LISTS.map(([kind, field]) =>
+    `EXISTS (${missingEntityEntries('excluded.entities_json', 'bookmarks.entities_json', kind, field)})`).join(' OR ')}))
   OR length(excluded.metrics_json) > length(bookmarks.metrics_json)`;
 
 function atLeastAsLong(column: string) {
@@ -166,8 +205,6 @@ const NOT_STORED_FROM_API = `NOT EXISTS (SELECT 1 FROM bookmarks b
   WHERE b.owner_id = p.owner_id AND b.post_id = p.post_id AND b.source = 'x_api')`;
 
 const RANK_ORDER: Record<ImportSource, number> = { archive: 1, capture: 2, x_api: 3 };
-
-const ENTITY_KEYS = { urls: 'expanded_url', mentions: 'username', hashtags: 'tag', cashtags: 'tag' } as const;
 
 function unionEntities(stored: Record<string, unknown>, incoming: Record<string, unknown>) {
   let changed = false;
@@ -282,7 +319,7 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
       ${updateImportedField('text', 'text_imported')},
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      ${updateImportedField('entities_json', 'entities_imported')},
+      ${updateEntities()},
       metrics_json = CASE WHEN ${atLeastAsLong('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = excluded.source,
@@ -306,7 +343,7 @@ export function syncUpsertStatements(d1: D1Database, ownerId: string, bookmark: 
       ${updateImportedField('text', 'text_imported', true)},
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      ${updateImportedField('entities_json', 'entities_imported', true)},
+      ${updateEntities(true)},
       metrics_json = CASE WHEN excluded.metrics_json <> '{}' THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = 'x_api'`).bind(

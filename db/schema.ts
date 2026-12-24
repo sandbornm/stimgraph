@@ -239,6 +239,11 @@ export const importRuns = sqliteTable('import_runs', {
   finishedAt: integer('finished_at'),
 }, (table) => [index('idx_import_runs_owner_started').on(table.ownerId, table.startedAt)]);
 
+export const importHydrationCooldowns = sqliteTable('import_hydration_cooldowns', {
+  ownerId: text('owner_id').primaryKey().notNull(),
+  retryAt: integer('retry_at').notNull(),
+});
+
 export const importPending = sqliteTable('import_pending', {
   ownerId: text('owner_id').notNull(),
   postId: text('post_id').notNull(),

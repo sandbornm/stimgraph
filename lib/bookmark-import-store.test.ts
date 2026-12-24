@@ -73,7 +73,7 @@ describe('bookmark import storage', () => {
     await ensureImportSchema(d1);
     assert.equal((await stored('legacy', 'l1'))?.first_seen_at, 7);
     const tables = await d1.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'import_%' ORDER BY name").all<{ name: string }>();
-    assert.deepEqual(tables.results.map((entry) => entry.name), ['import_pending', 'import_runs']);
+    assert.deepEqual(tables.results.map((entry) => entry.name), ['import_hydration_cooldowns', 'import_pending', 'import_runs']);
     const columns = await d1.prepare("SELECT name FROM pragma_table_info('bookmarks')").all<{ name: string }>();
     for (const name of ['source', 'first_seen_at', 'bookmarked_at']) {
       assert.equal(columns.results.filter((column) => column.name === name).length, 1, name);
@@ -186,6 +186,35 @@ describe('bookmark import storage', () => {
       [edit.text, '{}', '42', JSON.stringify(incoming.metrics)]);
     assert.deepEqual((await observations()).results.map((entry) => entry.observed_at), [NOW + 1]);
   });
+
+  for (const path of ['sync', 'hydration'] as const) {
+    it(`preserves disjoint imported entities through ${path} until X supplies them`, async () => {
+      const ownerId = `disjoint-${path}`;
+      await live(ownerId);
+      const imported = row('24', { entities: {
+        urls: [{ url: 'https://x.io/a' }], mentions: [{ username: 'ada' }], cashtags: [{ tag: 'ABC' }],
+      } });
+      const api = row(imported.postId, { source: 'x_api', entities: {
+        hashtags: [{ tag: 'a'.repeat(150) }],
+      } });
+      await run(ownerId, ownerId + '-import', [imported]);
+      const write = async (value: ImportRow) => {
+        if (path === 'sync') await d1.batch(syncUpsertStatements(d1, ownerId, value, NOW + 1));
+        else await run(ownerId, ownerId + '-hydrate', [value]);
+      };
+      await write(api);
+      const merged = await stored(ownerId, api.postId);
+      assert.deepEqual(JSON.parse(String(merged?.entities_json)), { ...imported.entities, ...api.entities });
+      assert.equal(merged?.entities_imported, 1);
+
+      const complete = { ...imported.entities, ...api.entities,
+        urls: [{ expanded_url: 'https://x.io/a', url: 'https://t.co/a' }] };
+      await d1.batch(syncUpsertStatements(d1, ownerId, { ...api, entities: complete }, NOW + 2));
+      const synced = await stored(ownerId, api.postId);
+      assert.deepEqual(JSON.parse(String(synced?.entities_json)), complete);
+      assert.equal(synced?.entities_imported, 0);
+    });
+  }
 
   it('preserves known author fields without a user expansion and applies real profile updates', async () => {
     const ownerId = 'sync-author';

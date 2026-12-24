@@ -78,19 +78,21 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
     total: input.rows.length, skipped: input.skipped, fingerprint: await fingerprintOf(input.rows, input.idsOnly, input.idTimes), now });
   try {
     await queuePendingHydration(d1, { ownerId: input.ownerId, runId, items: input.queue, now });
-    const applied = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: input.rows, startIndex, now });
+    await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: input.rows, startIndex, now });
     await applyBookmarkTimes(d1, input.ownerId, input.idTimes);
     const bookmarkedAt = new Map(input.rows.flatMap((row) => row.bookmarkedAt === undefined ? [] : [[row.postId, row.bookmarkedAt] as const]));
     const hydratedRows = input.hydratedRows.map((row) => row.bookmarkedAt === undefined && bookmarkedAt.has(row.postId)
       ? { ...row, bookmarkedAt: bookmarkedAt.get(row.postId) }
       : row);
-    const hydrated = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: hydratedRows, now, trackCursor: false });
+    await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: hydratedRows, now, trackCursor: false });
     const hydratedIds = hydratedRows.map((row) => row.postId);
     await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, deferred: input.deferredIds, now: Date.now() });
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
       pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: hydratedIds.length, now: Date.now() });
-    return { runId, status: 'complete', inserted: applied.inserted + hydrated.inserted, upgraded: applied.upgraded + hydrated.upgraded,
-      unchanged: applied.unchanged + hydrated.unchanged, processed: applied.processed, resumedFrom: startIndex };
+    const completed = await loadImportRun(d1, input.ownerId, runId);
+    if (!completed) throw new Error('Import run missing after completion');
+    const { inserted, upgraded, unchanged, processed, hydrated, skipped } = completed;
+    return { runId, status: 'complete', inserted, upgraded, unchanged, processed, hydrated, skipped, resumedFrom: startIndex };
   } catch (error) {
     const code = String(error).includes('stimgraph-owner-not-live') ? 'owner_not_live' : 'import_failed';
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'failed', error: code, pending: 0, hydrated: 0, now: Date.now() });

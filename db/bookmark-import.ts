@@ -9,6 +9,21 @@ export async function loadHydrationIds(ownerId: string, postIds: string[], limit
   return selectHydrationIds(getD1(), ownerId, postIds, limit, requestedAt);
 }
 
+const MAX_HYDRATION_COOLDOWN_MS = 60 * 60 * 1000;
+
+export async function hydrationCoolingDown(ownerId: string) {
+  await ensureSchema();
+  return Boolean(await getD1().prepare('SELECT 1 FROM import_hydration_cooldowns WHERE owner_id = ? AND retry_at > ?')
+    .bind(ownerId, Date.now()).first());
+}
+
+export async function storeHydrationCooldown(ownerId: string, retryAt: number) {
+  await ensureSchema();
+  await getD1().prepare(`INSERT INTO import_hydration_cooldowns (owner_id, retry_at) VALUES (?, ?)
+    ON CONFLICT(owner_id) DO UPDATE SET retry_at = MAX(import_hydration_cooldowns.retry_at, excluded.retry_at)`)
+    .bind(ownerId, Math.min(retryAt, Date.now() + MAX_HYDRATION_COOLDOWN_MS)).run();
+}
+
 export async function filterNonApiIds(ownerId: string, postIds: string[]) {
   if (postIds.length === 0) return [];
   await ensureSchema();

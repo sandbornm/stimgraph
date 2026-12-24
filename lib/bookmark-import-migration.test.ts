@@ -98,6 +98,6 @@ describe('bookmark import schema', () => {
     assert.match(storage, /await ensureImportSchema\(d1\);\n  initialized = true;/);
     assert.match(storage, /syncUpsertStatements\(d1, owner\.id, bookmark, now\)/);
     const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: Array<{ tag: string }> };
-    assert.equal(journal.entries.at(-1)?.tag, '0013_bookmark_field_provenance');
+    assert.equal(journal.entries.at(-1)?.tag, '0014_import_hydration_cooldowns');
   });
 });

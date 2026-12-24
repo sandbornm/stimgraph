@@ -91,6 +91,11 @@ describe('runImport', () => {
     assert.equal(resumed.status, 'complete');
     assert.equal(resumed.runId, failed.runId);
     assert.equal(resumed.resumedFrom, QUEUE_BATCH);
+    const replay = await runImport(d1, { ...base, ownerId: 'cursor', rows, hydratedRows: [],
+      queue: queued(rows.map((entry) => entry.postId)), resumeRunId: failed.runId });
+    const counts = ({ inserted, upgraded, unchanged }: typeof resumed) => [inserted, upgraded, unchanged];
+    assert.deepEqual(counts(resumed), counts(replay));
+    assert.deepEqual(counts(replay), [100, 40, 0]);
     assert.equal(await count('cursor'), 100);
     assert.equal((await stored('cursor', '800050'))?.source, 'capture');
     assert.equal((await stored('cursor', '800070'))?.source, 'x_api');

@@ -11,6 +11,7 @@ export type HydrationResult = {
   ambiguous: string[];
   remaining: string[];
   error?: string;
+  retryAt?: number;
 };
 
 export async function hydratePosts({
@@ -40,11 +41,17 @@ export async function hydratePosts({
         cache: 'no-store',
         signal: AbortSignal.timeout(30_000),
       });
-      if (!response.ok) throw new XRequestError(response.status, retryTime(response));
+      if (!response.ok) {
+        const now = Date.now();
+        const retryAt = retryTime(response, now);
+        throw new XRequestError(response.status, retryAt > now ? retryAt : 0);
+      }
       payload = (await response.json()) as XPostsResponse;
     } catch (error) {
       const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
-      return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label };
+      const retry = error instanceof XRequestError && (error.status === 429 || error.status >= 500) && error.retryAt
+        ? { retryAt: error.retryAt } : {};
+      return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label, ...retry };
     }
     const found = new Set<string>();
     for (const post of mapPosts(payload)) {

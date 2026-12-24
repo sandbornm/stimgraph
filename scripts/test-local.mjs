@@ -20,8 +20,9 @@ const ciphertext = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, 
   accessToken: 'inert-access', refreshToken: 'inert-refresh', expiresAt: 1,
   profile: { id: 'fixture-owner', username: 'fixture_owner', name: 'Fixture' },
 })));
+const expiredPayload = `${Buffer.from(iv).toString('base64url')}.${Buffer.from(ciphertext).toString('base64url')}`;
 db.prepare('INSERT INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run('fixture-session', 'fixture-owner',
-  `${Buffer.from(iv).toString('base64url')}.${Buffer.from(ciphertext).toString('base64url')}`, Date.now() + 86400_000, Date.now(), Date.now());
+  expiredPayload, Date.now() + 86400_000, Date.now(), Date.now());
 db.prepare('INSERT INTO bookmark_sync_state(owner_id, backfill_completed_at) VALUES (?, ?)').run('fixture-owner', 1);
 const origin = 'https://fixture.example.ts.net';
 const headers = { Host: 'fixture.example.ts.net', 'Tailscale-User-Login': 'owner@example.invalid', 'X-Forwarded-Proto': 'https' };
@@ -224,6 +225,37 @@ try {
   assert.equal(lookups()[beforeRetry], deferredIds[500]);
   assert.equal(attemptsFor(deferredIds[500]), 1);
 
+  db.prepare('INSERT INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run('expired-session', 'fixture-owner',
+    expiredPayload, Date.now() + 86400_000, Date.now(), Date.now());
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, refreshFailure: 503 }));
+  const beforeRefreshFailure = lookups().length;
+  const expiredSession = { ...withSession, Cookie: '__Host-stim_x_session=expired-session' };
+  const refreshFailure = await importPost('', JSON.stringify([
+    { id: '998001', text: 'Saved during refresh failure', author_id: '11', username: 'ada' },
+    { id: '998002' },
+  ]), expiredSession);
+  assert.equal(refreshFailure.status, 200);
+  const saved = await refreshFailure.json();
+  assert.equal(saved.inserted, 1);
+  assert.equal(saved.hydration.available, false);
+  assert.equal(saved.hydration.error, 'x_session_503');
+  assert.equal(db.prepare("SELECT text FROM bookmarks WHERE post_id = '998001'").get().text, 'Saved during refresh failure');
+  assert.equal(db.prepare("SELECT status FROM import_pending WHERE post_id = '998002'").get().status, 'pending');
+  assert.equal(lookups().length, beforeRefreshFailure);
+
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, lookupFailure: 429 }));
+  const limited = await importPost('', '998003', withSession);
+  assert.equal(limited.status, 200);
+  assert.equal((await limited.json()).hydration.error, 'x_429');
+  const beforeCooldown = lookups().length;
+  assert.ok(beforeCooldown > beforeRefreshFailure);
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, refreshFailure: 503 }));
+  const cooldown = await importPost('?hydrate=only', '', expiredSession);
+  assert.equal(cooldown.status, 200);
+  assert.deepEqual(await cooldown.json().then(({ hydration }) => [hydration.attempted, hydration.error]), [0, 'x_retry_cooldown']);
+  assert.equal(lookups().length, beforeCooldown);
+  assert.equal(db.prepare("SELECT status FROM import_pending WHERE post_id = '998003'").get().status, 'pending');
+
   writeFileSync(scenario, JSON.stringify({ count: 125, revokeFailure: 503 }));
   const disconnect = { method: 'POST' };
   const pending = await request('/api/auth/x/disconnect', cookie, disconnect);
@@ -237,7 +269,7 @@ try {
   const retry = await request('/api/auth/x/disconnect', cookie, disconnect);
   assert.deepEqual(await retry.json(), { disconnected: true, revoked: false, revocationPending: false });
   assert.match(retry.headers.get('set-cookie'), /Max-Age=0/i);
-  for (const table of ['bookmarks', 'bookmark_observations', 'bookmark_sync_state', 'import_runs', 'import_pending', 'x_sessions', 'accounts']) {
+  for (const table of ['bookmarks', 'bookmark_observations', 'bookmark_sync_state', 'import_runs', 'import_pending', 'import_hydration_cooldowns', 'x_sessions', 'accounts']) {
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0);
   }
   assert.equal((await request('/api/activity')).status, 401);

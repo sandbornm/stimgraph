@@ -20,10 +20,14 @@ globalThis.fetch = async (input, init) => {
       if (hint === 'access_token' && refreshTokenRevoked) return Response.json({ error: 'invalid_token' }, { status: 400 });
       return Response.json({ revoked: true });
     }
-    if (url.pathname === '/2/oauth2/token') return Response.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
+    if (url.pathname === '/2/oauth2/token') {
+      if (scenario.refreshFailure) return Response.json({}, { status: scenario.refreshFailure });
+      return Response.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
+    }
     if (url.pathname === '/2/tweets') {
       const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean);
       if (scenario.lookupLog) appendFileSync(scenario.lookupLog, JSON.stringify(ids) + '\n');
+      if (scenario.lookupFailure) return Response.json({}, { status: scenario.lookupFailure, headers: { 'Retry-After': '120' } });
       if (scenario.lookupDelay) await new Promise((done) => setTimeout(done, scenario.lookupDelay));
       if (scenario.deferLookups) {
         return Response.json({ errors: ids.map((postId) => ({ resource_id: postId, type: 'https://api.twitter.com/2/problems/usage-capped' })) });
