@@ -29,13 +29,15 @@ try {
   assert.equal(response.status, 200, 'built Worker should serve the demo page');
   const html = await response.text();
   assert.match(html, /<title>Stimgraph/, 'built Worker demo page should have the Stimgraph title');
-  const referenced = [...new Set(html.match(/\/?_next\/static\/[^"'\s]+\.(?:js|css)/g) ?? [])];
+  const referenced = [...new Set([...html.matchAll(/(?:src|href)="([^"]*_next\/static\/[^"?]+\.(?:js|css))"/g)].map((match) => match[1]))];
   assert.ok(referenced.length > 0, 'demo page should reference built client assets');
   for (const asset of referenced) {
-    const file = join(options.assets.directory, asset.startsWith('/') ? asset.slice(1) : asset);
-    assert.ok(existsSync(file), 'client asset referenced by the demo page is missing: ' + asset);
+    const url = new URL(asset, 'https://stimgraph.momnt.dev/');
+    assert.ok(url.pathname.startsWith('/_next/static/'), 'client asset URL is outside /_next/static/: ' + asset);
+    const file = join(options.assets.directory, url.pathname.slice(1));
+    assert.ok(existsSync(file), 'client asset referenced by the demo page is missing: ' + url.pathname);
   }
-  console.log('built Worker output check passed: Worker served the demo page and all ' + referenced.length + ' referenced client assets exist');
+  console.log('built Worker output check passed: Worker served the demo page and all ' + referenced.length + ' referenced client asset files exist');
 } finally {
   await mf.dispose();
 }
