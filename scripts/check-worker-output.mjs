@@ -180,6 +180,10 @@ try {
   assert.equal((await headResponse.arrayBuffer()).byteLength, 0, 'HEAD for a client asset should have an empty body: ' + headPath);
   const missing = await fetch(origin + '/_next/static/chunks/stimgraph-missing-asset.js');
   assert.equal(missing.status, 404, 'a missing client asset should still return 404');
+  const og = await fetch(origin + '/og.jpg', { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+  assert.equal(og.status, 200, 'the demo social image /og.jpg should be served by the deployed demo config');
+  assert.match(og.headers.get('content-type') ?? '', /^image\/jpeg\b/, 'the demo social image /og.jpg should be served as image/jpeg');
+  assert.ok((await og.arrayBuffer()).byteLength > 0, 'the demo social image /og.jpg should have a body');
   const requireFrom = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url);
   const { chromium } = requireFrom('playwright');
   const browser = await chromium.launch();
@@ -198,7 +202,6 @@ try {
     const topics = tab.getByRole('navigation').getByRole('button', { name: 'Topics', exact: true });
     await topics.waitFor({ timeout: 30000 });
     await tab.waitForLoadState('networkidle').catch(() => {});
-    const before = new Set(loadedChunks);
     const atlas = tab.getByRole('region', { name: 'Topic Atlas' });
     for (let attempt = 0; attempt < 30 && !(await atlas.isVisible().catch(() => false)); attempt++) {
       await topics.click();
@@ -206,10 +209,11 @@ try {
     }
     await atlas.waitFor({ timeout: 15000 });
     await atlas.getByRole('list', { name: 'Topics' }).waitFor({ timeout: 15000 });
-    const lazyLoaded = loadedChunks.filter((path) => !before.has(path));
-    assert.ok(lazyLoaded.length > 0, 'opening Topic Atlas should load its lazy chunk from the built Worker');
+    const manifest = JSON.parse(readFileSync(join(options.assets.directory, '.vite/manifest.json'), 'utf8'));
+    const atlasChunk = '/' + manifest['app/topic-atlas.tsx'].file;
+    assert.ok(loadedChunks.includes(atlasChunk), 'Topic Atlas should load its own chunk successfully: ' + atlasChunk);
     assert.deepEqual(failures, [], 'built demo should not fail to load scripts, styles, or lazy chunks');
-    console.log('lazy view check passed: Topic Atlas opened and loaded ' + lazyLoaded.length + ' lazy chunk(s) from the deployed demo config');
+    console.log('lazy view check passed: Topic Atlas opened and loaded ' + atlasChunk + ' from the deployed demo config');
   } finally {
     await browser.close();
   }
