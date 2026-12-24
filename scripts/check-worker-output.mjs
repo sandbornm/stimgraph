@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -156,6 +156,28 @@ try {
     assert.match(type, expected, 'client asset has unexpected content type ' + type + ': ' + asset);
     assert.equal(assetResponse.headers.get('x-content-type-options'), 'nosniff', 'demo asset response should carry the demo security headers: ' + asset);
   }
+  const emitted = readdirSync(join(options.assets.directory, '_next/static'), { recursive: true })
+    .map((name) => String(name).split('\\').join('/'))
+    .filter((name) => /\.(?:js|css)$/.test(name))
+    .map((name) => '/_next/static/' + name);
+  assert.ok(emitted.some((path) => path.endsWith('.css')), 'built client output should include CSS');
+  assert.ok(emitted.some((path) => path.includes('/chunks/') && path.endsWith('.js')), 'built client output should include JS chunks');
+  for (const path of emitted) {
+    const assetResponse = await fetch(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    assert.equal(assetResponse.status, 200, 'emitted client asset should be served by the deployed demo config with Worker-first routing: ' + path);
+    const type = assetResponse.headers.get('content-type') ?? '';
+    const expected = path.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
+    assert.match(type, expected, 'emitted client asset has unexpected content type ' + type + ': ' + path);
+    assert.equal(assetResponse.headers.get('x-content-type-options'), 'nosniff', 'demo asset response should carry the demo security headers: ' + path);
+  }
+  const headPath = emitted.find((path) => path.endsWith('.css')) ?? emitted[0];
+  const headResponse = await fetch(origin + headPath, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10000) });
+  assert.equal(headResponse.status, 200, 'HEAD for a client asset should be served with Worker-first routing: ' + headPath);
+  const headType = headResponse.headers.get('content-type') ?? '';
+  assert.match(headType, headPath.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/, 'HEAD for a client asset has unexpected content type ' + headType + ': ' + headPath);
+  assert.equal(headResponse.headers.get('x-content-type-options'), 'nosniff', 'HEAD for a demo asset should carry the demo security headers: ' + headPath);
+  assert.equal(headResponse.headers.get('x-frame-options'), 'DENY', 'HEAD for a demo asset should carry the demo security headers: ' + headPath);
+  assert.equal((await headResponse.arrayBuffer()).byteLength, 0, 'HEAD for a client asset should have an empty body: ' + headPath);
   const missing = await fetch(origin + '/_next/static/chunks/stimgraph-missing-asset.js');
   assert.equal(missing.status, 404, 'a missing client asset should still return 404');
   const requireFrom = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url);
@@ -191,7 +213,7 @@ try {
   } finally {
     await browser.close();
   }
-  console.log('deployed demo config check passed: ' + referenced.length + ' referenced client assets served through wrangler.demo.json with Worker-first routing');
+  console.log('deployed demo config check passed: ' + referenced.length + ' referenced and ' + emitted.length + ' emitted client assets served through wrangler.demo.json with Worker-first routing');
 } finally {
   wrangler.kill('SIGTERM');
   rmSync(isolatedRoot, { recursive: true, force: true });
