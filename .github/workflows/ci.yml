@@ -82,7 +82,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/playwright"
           cd "$RUNNER_TEMP/playwright"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund playwright@1.66.1
+          npm install --ignore-scripts --no-audit --no-fund playwright@1.66.1
           npx playwright install --with-deps chromium
       - name: Smoke-test the demo in a browser and confirm X is not configured
         env:
