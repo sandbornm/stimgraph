@@ -45,6 +45,8 @@ export const BOOKMARK_IMPORT_COLUMNS = [
   { name: 'source', ddl: "ALTER TABLE bookmarks ADD COLUMN source TEXT NOT NULL DEFAULT 'x_api'" },
   { name: 'first_seen_at', ddl: 'ALTER TABLE bookmarks ADD COLUMN first_seen_at INTEGER' },
   { name: 'bookmarked_at', ddl: 'ALTER TABLE bookmarks ADD COLUMN bookmarked_at INTEGER' },
+  { name: 'text_imported', ddl: 'ALTER TABLE bookmarks ADD COLUMN text_imported INTEGER' },
+  { name: 'entities_imported', ddl: 'ALTER TABLE bookmarks ADD COLUMN entities_imported INTEGER' },
 ] as const;
 
 const BACKFILL_FIRST_SEEN_SQL = `UPDATE bookmarks SET first_seen_at = COALESCE(
@@ -59,8 +61,10 @@ function authorRankSql(column: string) {
 const KEEP_INCOMING_AUTHOR = `(${authorRankSql('excluded.author_id')} >= ${authorRankSql('bookmarks.author_id')})`;
 
 const UPDATE_AUTHOR = `author_id = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_id ELSE bookmarks.author_id END,
-      author_username = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_username ELSE bookmarks.author_username END,
-      author_name = CASE WHEN ${KEEP_INCOMING_AUTHOR} THEN excluded.author_name ELSE bookmarks.author_name END,
+      author_username = CASE WHEN ${KEEP_INCOMING_AUTHOR} AND trim(excluded.author_username) NOT IN ('', 'unknown')
+        THEN excluded.author_username ELSE bookmarks.author_username END,
+      author_name = CASE WHEN ${KEEP_INCOMING_AUTHOR} AND trim(excluded.author_name) NOT IN ('', 'Unknown author')
+        THEN excluded.author_name ELSE bookmarks.author_name END,
       author_profile_image_url = CASE WHEN ${KEEP_INCOMING_AUTHOR}
         THEN COALESCE(excluded.author_profile_image_url, bookmarks.author_profile_image_url)
         ELSE COALESCE(bookmarks.author_profile_image_url, excluded.author_profile_image_url) END`;
@@ -72,6 +76,13 @@ const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('book
 
 function atLeastAsLong(column: string) {
   return `(length(excluded.${column}) >= length(bookmarks.${column}))`;
+}
+
+function updateImportedField(column: string, flag: string, sync = false) {
+  const imported = `COALESCE(bookmarks.${flag}, bookmarks.source IN ('archive', 'capture'))`;
+  const replace = sync ? `(NOT ${imported} OR ${atLeastAsLong(column)})` : atLeastAsLong(column);
+  return `${column} = CASE WHEN ${replace} THEN excluded.${column} ELSE bookmarks.${column} END,
+      ${flag} = CASE WHEN ${replace} THEN excluded.${flag} ELSE ${imported} END`;
 }
 
 function rankSql(column: string) {
@@ -207,17 +218,18 @@ export async function applyImportRows(d1: D1Database, input: {
 }
 
 function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: number) {
+  const imported = row.source === 'x_api' ? 0 : 1;
   return d1.prepare(`INSERT INTO bookmarks (
       owner_id, post_id, author_id, author_username, author_name, author_profile_image_url, text, created_at, language,
-      entities_json, metrics_json, synced_at, source, first_seen_at, bookmarked_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      entities_json, metrics_json, synced_at, source, first_seen_at, text_imported, entities_imported, bookmarked_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       COALESCE(?, (SELECT p.bookmarked_at FROM import_pending p WHERE p.owner_id = ? AND p.post_id = ?)))
     ON CONFLICT(owner_id, post_id) DO UPDATE SET
       ${UPDATE_AUTHOR},
-      text = CASE WHEN ${atLeastAsLong('text')} THEN excluded.text ELSE bookmarks.text END,
+      ${updateImportedField('text', 'text_imported')},
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      entities_json = CASE WHEN ${atLeastAsLong('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      ${updateImportedField('entities_json', 'entities_imported')},
       metrics_json = CASE WHEN ${atLeastAsLong('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = excluded.source,
@@ -226,7 +238,7 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
       OR (${rankSql('excluded.source')} = ${rankSql('bookmarks.source')} AND (${IMPROVES}))`).bind(
     ownerId, row.postId, row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl ?? null, row.text,
     row.createdAt ?? null, row.language ?? null, JSON.stringify(row.entities), JSON.stringify(row.metrics), now,
-    row.source, now, row.bookmarkedAt ?? null, ownerId, row.postId,
+    row.source, now, imported, imported, row.bookmarkedAt ?? null, ownerId, row.postId,
   );
 }
 
@@ -234,14 +246,14 @@ export function syncUpsertStatements(d1: D1Database, ownerId: string, bookmark: 
   return [
     d1.prepare(`INSERT INTO bookmarks (
       owner_id, post_id, author_id, author_username, author_name, author_profile_image_url, text, created_at, language,
-      entities_json, metrics_json, synced_at, source, first_seen_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'x_api', ?)
+      entities_json, metrics_json, synced_at, source, first_seen_at, text_imported, entities_imported
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'x_api', ?, 0, 0)
     ON CONFLICT(owner_id, post_id) DO UPDATE SET
       ${UPDATE_AUTHOR},
-      text = CASE WHEN bookmarks.source = 'x_api' OR ${atLeastAsLong('text')} THEN excluded.text ELSE bookmarks.text END,
+      ${updateImportedField('text', 'text_imported', true)},
       created_at = COALESCE(excluded.created_at, bookmarks.created_at),
       language = COALESCE(excluded.language, bookmarks.language),
-      entities_json = CASE WHEN bookmarks.source = 'x_api' OR ${atLeastAsLong('entities_json')} THEN excluded.entities_json ELSE bookmarks.entities_json END,
+      ${updateImportedField('entities_json', 'entities_imported', true)},
       metrics_json = CASE WHEN excluded.metrics_json <> '{}' THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
       source = 'x_api'`).bind(

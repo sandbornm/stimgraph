@@ -17,6 +17,7 @@ import {
   unavailableAmong,
 } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
+import { mapPosts } from './x-post-map.ts';
 import { createTestD1 } from './test-d1.ts';
 
 const d1 = createTestD1(join(mkdtempSync(join(tmpdir(), 'stimgraph-import-')), 'test.sqlite'));
@@ -172,12 +173,41 @@ describe('bookmark import storage', () => {
     );
     assert.deepEqual((await observations()).results.map((entry) => entry.observed_at), [NOW + 1]);
 
+    await d1.batch(syncUpsertStatements(d1, ownerId, incoming, NOW + 2));
+    const repeated = await stored(ownerId, postId);
+    assert.deepEqual([repeated?.text, repeated?.entities_json, repeated?.source, repeated?.metrics_json],
+      [archive.text, JSON.stringify(archive.entities), 'x_api', JSON.stringify(incoming.metrics)]);
+
+    await d1.batch(syncUpsertStatements(d1, ownerId, { ...incoming, text: archive.text, entities: archive.entities }, NOW + 3));
     const edit = row(postId, { authorId: 'unknown', authorUsername: 'unknown', authorName: 'Unknown author', text: 'Edit' });
-    await d1.batch(syncUpsertStatements(d1, ownerId, edit, NOW + 2));
+    await d1.batch(syncUpsertStatements(d1, ownerId, edit, NOW + 4));
     const edited = await stored(ownerId, postId);
     assert.deepEqual([edited?.text, edited?.entities_json, edited?.author_id, edited?.metrics_json],
       [edit.text, '{}', '42', JSON.stringify(incoming.metrics)]);
     assert.deepEqual((await observations()).results.map((entry) => entry.observed_at), [NOW + 1]);
+  });
+
+  it('preserves known author fields without a user expansion and applies real profile updates', async () => {
+    const ownerId = 'sync-author';
+    const postId = '24';
+    await live(ownerId);
+    const archive = row(postId, { authorId: '42', authorUsername: 'ada', authorName: 'Ada Lovelace' });
+    await run(ownerId, 'author-archive', [archive]);
+    const author = async () => {
+      const saved = await stored(ownerId, postId);
+      return [saved?.author_id, saved?.author_username, saved?.author_name];
+    };
+    await run(ownerId, 'author-capture', [{ ...archive, source: 'capture', authorUsername: '', authorName: 'Unknown author' }]);
+    assert.deepEqual(await author(), ['42', 'ada', 'Ada Lovelace']);
+
+    const data = [{ id: postId, author_id: '42', text: archive.text }];
+    const [unexpanded] = mapPosts({ data });
+    await d1.batch(syncUpsertStatements(d1, ownerId, unexpanded, NOW + 1));
+    assert.deepEqual(await author(), ['42', 'ada', 'Ada Lovelace']);
+
+    const [expanded] = mapPosts({ data, includes: { users: [{ id: '42', username: 'ada_l', name: 'Ada L.' }] } });
+    await d1.batch(syncUpsertStatements(d1, ownerId, expanded, NOW + 2));
+    assert.deepEqual(await author(), ['42', 'ada_l', 'Ada L.']);
   });
 
   it('upgrades a capture only when a separate capture improves its stored fields', async () => {
@@ -264,6 +294,10 @@ describe('bookmark import storage', () => {
     await run('sparse', 'sparse-3', [api]);
     const final = await stored('sparse', '900101');
     assert.deepEqual([final?.source, final?.text, final?.author_id], ['x_api', 'The full archived text of the post', '88']);
+    await d1.batch(syncUpsertStatements(d1, 'sparse', api, NOW + 1));
+    const synced = await stored('sparse', '900101');
+    assert.deepEqual([synced?.text, synced?.entities_json], [complete.text, JSON.stringify(complete.entities)]);
+
   });
 
   it('lists ids X already reported unavailable so a repeated upload does not retry them', async () => {

@@ -146,6 +146,30 @@ try {
   assert.equal((await refused.json()).retryable, true);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM x_sessions').get().n, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bookmarks').get().n, 130);
+  const bookmarkedAt = 1_700_000_000_000;
+  db.exec(`CREATE TRIGGER fail_capture BEFORE INSERT ON bookmarks WHEN NEW.post_id = '900003'
+    BEGIN SELECT RAISE(ABORT, 'test bookmark write failure'); END;`);
+  const failedImport = await importPost('?hydrate=off', JSON.stringify([{ id: '900003', text: 'Captured post', bookmarked_at: bookmarkedAt }]));
+  assert.equal(failedImport.status, 500);
+  assert.equal((await failedImport.json()).status, 'failed');
+  assert.equal(db.prepare("SELECT 1 FROM bookmarks WHERE post_id = '900003'").get(), undefined);
+  db.exec('DROP TRIGGER fail_capture');
+  const recovered = await (await importPost('?hydrate=only', '', withSession)).json();
+  assert.deepEqual([recovered.status, recovered.hydration.hydrated, recovered.hydration.remaining], ['complete', 1, 0]);
+  assert.equal(db.prepare("SELECT bookmarked_at FROM bookmarks WHERE post_id = '900003'").get().bookmarked_at, bookmarkedAt);
+
+  const backlogIds = Array.from({ length: 501 }, (_, index) => String(900010 + index)).join('\n');
+  const queuedBacklog = await (await importPost('?hydrate=off', backlogIds)).json();
+  assert.deepEqual([queuedBacklog.hydration.attempted, queuedBacklog.hydration.remaining], [0, 501]);
+  const noSession = await (await importPost('?hydrate=only', '')).json();
+  assert.deepEqual([noSession.hydration.available, noSession.hydration.remaining], [false, 501]);
+  const drainedBatch = await (await importPost('?hydrate=only', '', withSession)).json();
+  assert.deepEqual([drainedBatch.hydration.attempted, drainedBatch.hydration.hydrated, drainedBatch.hydration.remaining], [500, 500, 1]);
+
+  const deferred = await (await importPost('', '900700', withSession)).json();
+  assert.deepEqual([deferred.hydration.attempted, deferred.hydration.hydrated, deferred.hydration.remaining], [2, 1, 1]);
+  assert.equal(db.prepare("SELECT last_error FROM import_pending WHERE post_id = '900700'").get().last_error, 'retry later');
+
   const disconnect = { method: 'POST' };
   const pending = await request('/api/auth/x/disconnect', cookie, disconnect);
   assert.deepEqual(await pending.json(), { disconnected: true, revoked: false, revocationPending: true });

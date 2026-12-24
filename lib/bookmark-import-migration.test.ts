@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { ensureImportSchema } from './bookmark-import-store.ts';
+import { ensureImportSchema, syncUpsertStatements } from './bookmark-import-store.ts';
 import { createTestD1 } from './test-d1.ts';
 
 function migrations() {
@@ -67,11 +67,37 @@ describe('bookmark import schema', () => {
     assert.equal(row?.first_seen_at, 800);
   });
 
+  for (const upgrade of ['migration', 'runtime schema'] as const) {
+    it(`preserves preexisting archive and capture fields after a ${upgrade} upgrade`, async () => {
+      const d1 = freshD1();
+      for (const name of migrations().filter((entry) => entry < '0013')) await d1.exec(readFileSync(join('drizzle', name), 'utf8'));
+      await d1.prepare("INSERT INTO x_sessions (id, owner_id, payload, expires_at, created_at, updated_at) VALUES ('s', 'o', 'p', 9, 1, 1)").run();
+      for (const source of ['archive', 'capture', 'x_api']) {
+        await d1.prepare(`INSERT INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, entities_json, metrics_json, synced_at, source)
+          VALUES ('o', ?, '1', 'a', 'A', 'Full post', '{"hashtags":[{"tag":"local"}]}', '{}', 1, ?)`).bind(source, source).run();
+      }
+      if (upgrade === 'migration') await d1.exec(readFileSync(join('drizzle', '0013_bookmark_field_provenance.sql'), 'utf8'));
+      else await ensureImportSchema(d1);
+
+      for (const postId of ['archive', 'capture', 'x_api']) {
+        const incoming = { postId, authorId: '1', authorUsername: 'a', authorName: 'A', text: 'Short', entities: {}, metrics: {}, hashtags: [] };
+        await d1.batch(syncUpsertStatements(d1, 'o', incoming, 2));
+        await d1.batch(syncUpsertStatements(d1, 'o', incoming, 3));
+      }
+      const saved = await d1.prepare('SELECT text, entities_json FROM bookmarks ORDER BY post_id').all<{ text: string; entities_json: string }>();
+      assert.deepEqual(saved.results.map((row) => [row.text, row.entities_json]), [
+        ['Full post', '{"hashtags":[{"tag":"local"}]}'],
+        ['Full post', '{"hashtags":[{"tag":"local"}]}'],
+        ['Short', '{}'],
+      ]);
+    });
+  }
+
   it('wires the schema upgrade into ensureSchema and every X write path', () => {
     const storage = readFileSync('db/storage.ts', 'utf8');
     assert.match(storage, /await ensureImportSchema\(d1\);\n  initialized = true;/);
     assert.match(storage, /syncUpsertStatements\(d1, owner\.id, bookmark, now\)/);
     const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: Array<{ tag: string }> };
-    assert.equal(journal.entries.at(-1)?.tag, '0012_bookmark_import');
+    assert.equal(journal.entries.at(-1)?.tag, '0013_bookmark_field_provenance');
   });
 });

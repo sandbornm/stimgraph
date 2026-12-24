@@ -28,6 +28,8 @@ export const bookmarks = sqliteTable(
     source: text('source').notNull().default('x_api'),
     firstSeenAt: integer('first_seen_at'),
     bookmarkedAt: integer('bookmarked_at'),
+    textImported: integer('text_imported'),
+    entitiesImported: integer('entities_imported'),
   },
   (table) => [
     primaryKey({ columns: [table.ownerId, table.postId] }),

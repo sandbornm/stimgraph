@@ -80,6 +80,7 @@ export async function POST(request: NextRequest) {
     ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
     : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [] };
   const hydratedIds = hydration.rows.map((row) => row.postId);
+  const rowTimes = new Map(parsed.rows.map((row) => [row.postId, row.bookmarkedAt]));
 
   const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
     ownerId,
@@ -90,7 +91,7 @@ export async function POST(request: NextRequest) {
     skipped: parsed.skipped,
     idsOnly: parsed.idsOnly,
     idTimes: parsed.idTimes,
-    queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: parsed.idTimes[postId] })),
+    queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: rowTimes.get(postId) ?? parsed.idTimes[postId] })),
     unavailableIds: hydration.missing,
     ambiguousIds: hydration.ambiguous,
     deferredIds: hydration.deferred,
@@ -120,7 +121,7 @@ export async function POST(request: NextRequest) {
       attempted: attempt.length,
       hydrated: hydratedIds.length,
       unavailable: hydration.missing.length,
-      remaining: Math.max(0, candidates.length - attempt.length) + hydration.remaining.length + hydration.ambiguous.length,
+      remaining: overview.coverage.pendingHydration,
       error: hydration.error,
     },
     coverage: overview.coverage,
