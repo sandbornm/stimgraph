@@ -50,11 +50,12 @@ const worker = {
         }
       }
     }
+    let assetResponse: Response | undefined;
     const assets = (env as { ASSETS?: Fetcher }).ASSETS;
     if (assets && (request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/_next/static/')) {
-      return await assets.fetch(request);
+      assetResponse = await assets.fetch(request);
     }
-    const response = await app.fetch(request, env, ctx);
+    const response = assetResponse ?? await app.fetch(request, env, ctx);
     if (tailnet) {
       const privateResponse = new Response(response.body, response);
       privateResponse.headers.set('Cache-Control', 'private, no-store');

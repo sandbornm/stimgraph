@@ -49,6 +49,35 @@ try {
     const expected = url.pathname.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
     assert.match(type, expected, 'client asset has unexpected content type ' + type + ': ' + asset);
   }
+  for (const asset of referenced) {
+    const assetResponse = await mf.dispatchFetch(new URL(asset, 'https://stimgraph.momnt.dev/').href);
+    assert.equal(assetResponse.headers.get('x-content-type-options'), 'nosniff', 'demo asset response should carry the demo security headers: ' + asset);
+    assert.equal(assetResponse.headers.get('x-frame-options'), 'DENY', 'demo asset response should carry the demo security headers: ' + asset);
+  }
+  const tailnetServer = new Miniflare({
+    host: '127.0.0.1',
+    port: 0,
+    log: new Log(LogLevel.ERROR),
+    workers: [{
+      name: 'stimgraph',
+      ...options,
+      bindings: {
+        STIMGRAPH_TAILNET: 'true',
+        STIMGRAPH_PUBLIC_ORIGIN: 'https://stimgraph.example.ts.net',
+        STIMGRAPH_TAILNET_LOGIN: 'owner@example.invalid',
+      },
+    }],
+  });
+  try {
+    const tailnetAsset = new URL(referenced[0], 'https://stimgraph.example.ts.net/').href;
+    const authorized = await tailnetServer.dispatchFetch(tailnetAsset, { headers: { 'Tailscale-User-Login': 'owner@example.invalid' } });
+    assert.equal(authorized.status, 200, 'authorized tailnet asset request should be served');
+    assert.equal(authorized.headers.get('cache-control'), 'private, no-store', 'tailnet asset response should be private, no-store');
+    const anonymous = await tailnetServer.dispatchFetch(tailnetAsset);
+    assert.equal(anonymous.status, 403, 'tailnet asset request without the owner login should be forbidden');
+  } finally {
+    await tailnetServer.dispose();
+  }
   const missing = await mf.dispatchFetch('https://stimgraph.momnt.dev/_next/static/chunks/stimgraph-missing-asset.js');
   assert.equal(missing.status, 404, 'a missing client asset should still return 404');
   console.log('built Worker output check passed: demo page served, demo API guard active, and all ' + referenced.length + ' referenced client assets served with Worker-first routing');
