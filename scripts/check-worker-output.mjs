@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
@@ -106,9 +108,21 @@ async function freePort() {
 
 const port = await freePort();
 const origin = 'http://127.0.0.1:' + port;
+const isolatedRoot = mkdtempSync(join(tmpdir(), 'stimgraph-demo-smoke-'));
+cpSync('.cloudflare/output', join(isolatedRoot, '.cloudflare/output'), { recursive: true });
+cpSync('wrangler.demo.json', join(isolatedRoot, 'wrangler.demo.json'));
+symlinkSync(resolve('node_modules'), join(isolatedRoot, 'node_modules'), 'dir');
 const wrangler = spawn(resolve('node_modules/.bin/wrangler'), ['dev', '--config', 'wrangler.demo.json', '--ip', '127.0.0.1', '--port', String(port)], {
+  cwd: isolatedRoot,
   stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
+  env: {
+    PATH: process.env.PATH,
+    HOME: isolatedRoot,
+    TMPDIR: isolatedRoot,
+    CI: 'true',
+    WRANGLER_SEND_METRICS: 'false',
+    WRANGLER_WRITE_LOGS: 'false',
+  },
 });
 let wranglerLog = '';
 wrangler.stdout.on('data', (chunk) => { wranglerLog += chunk; });
@@ -118,7 +132,7 @@ try {
   for (let attempt = 0; attempt < 90; attempt++) {
     if (wrangler.exitCode !== null) break;
     try {
-      page = await fetch(origin + '/');
+      page = await fetch(origin + '/', { signal: AbortSignal.timeout(5000) });
       if (page.status === 200) break;
     } catch {}
     await new Promise((done) => setTimeout(done, 1000));
@@ -180,4 +194,5 @@ try {
   console.log('deployed demo config check passed: ' + referenced.length + ' referenced client assets served through wrangler.demo.json with Worker-first routing');
 } finally {
   wrangler.kill('SIGTERM');
+  rmSync(isolatedRoot, { recursive: true, force: true });
 }
