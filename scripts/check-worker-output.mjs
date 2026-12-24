@@ -40,33 +40,18 @@ try {
     const file = join(options.assets.directory, url.pathname.slice(1));
     assert.ok(existsSync(file), 'client asset referenced by the demo page is missing: ' + url.pathname);
   }
-  const assetServer = new Miniflare({
-    host: '127.0.0.1',
-    port: 0,
-    log: new Log(LogLevel.ERROR),
-    workers: [{
-      name: 'stimgraph',
-      ...options,
-      assets: {
-        ...options.assets,
-        routerConfig: { ...options.assets.routerConfig, invoke_user_worker_ahead_of_assets: false },
-      },
-      bindings: { STIMGRAPH_DEMO_ONLY: 'true', NEXT_PUBLIC_SITE_URL: 'https://stimgraph.momnt.dev' },
-    }],
-  });
-  try {
-    for (const asset of referenced) {
-      const url = new URL(asset, 'https://stimgraph.momnt.dev/');
-      const assetResponse = await assetServer.dispatchFetch(url.href);
-      assert.equal(assetResponse.status, 200, 'client asset should be served: ' + asset);
-      const type = assetResponse.headers.get('content-type') ?? '';
-      const expected = url.pathname.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
-      assert.match(type, expected, 'client asset has unexpected content type ' + type + ': ' + asset);
-    }
-  } finally {
-    await assetServer.dispose();
+  assert.equal(options.assets.routerConfig?.invoke_user_worker_ahead_of_assets, true, 'smoke test should use Worker-first asset routing like wrangler.demo.json');
+  for (const asset of referenced) {
+    const url = new URL(asset, 'https://stimgraph.momnt.dev/');
+    const assetResponse = await mf.dispatchFetch(url.href);
+    assert.equal(assetResponse.status, 200, 'client asset should be served with Worker-first routing: ' + asset);
+    const type = assetResponse.headers.get('content-type') ?? '';
+    const expected = url.pathname.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
+    assert.match(type, expected, 'client asset has unexpected content type ' + type + ': ' + asset);
   }
-  console.log('built Worker output check passed: demo page served, demo API guard active, and all ' + referenced.length + ' referenced client assets served');
+  const missing = await mf.dispatchFetch('https://stimgraph.momnt.dev/_next/static/chunks/stimgraph-missing-asset.js');
+  assert.equal(missing.status, 404, 'a missing client asset should still return 404');
+  console.log('built Worker output check passed: demo page served, demo API guard active, and all ' + referenced.length + ' referenced client assets served with Worker-first routing');
 } finally {
   await mf.dispose();
 }
