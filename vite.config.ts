@@ -67,6 +67,7 @@ export default defineConfig(async () => {
       vinext(),
       ...(hasHostingConfig ? [sites()] : []),
       cloudflare({
+        persistState: { path: '.wrangler/state' },
         viteEnvironment: { name: 'rsc', childEnvironments: ['ssr'] },
         config: (loadedConfig) => ({
           ...loadedConfig,
