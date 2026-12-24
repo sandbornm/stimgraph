@@ -58,8 +58,9 @@ jobs:
           node-version: 22.19.0
           cache: pnpm
       - run: node --version
-      - run: pnpm install --frozen-lockfile --ignore-scripts --engine-strict
-      - name: Start the README quick start (npm run self-host)
+      - name: Start the README quick start (npm run self-host) from a fresh clone
+        env:
+          npm_config_engine_strict: "true"
         run: |
           npm run self-host > self-host.log 2>&1 &
           echo $! > self-host.pid
