@@ -85,6 +85,27 @@
       "when": 1792600000000,
       "tag": "0011_bookmarks_live_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1792700000000,
+      "tag": "0012_bookmark_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1792800000000,
+      "tag": "0013_bookmark_field_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1792900000000,
+      "tag": "0014_import_hydration_cooldowns",
+      "breakpoints": true
     }
   ]
 }

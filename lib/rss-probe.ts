@@ -64,12 +64,15 @@ export function urlsFromBookmark(entities: unknown, text: string): string[] {
     found.push(value);
   };
   if (entities && typeof entities === 'object') {
-    const urls = (entities as { urls?: Array<{ expanded_url?: string; unwound_url?: string; url?: string }> }).urls;
-    urls?.forEach((item) => {
-      push(item.unwound_url);
-      push(item.expanded_url);
-      push(item.url);
-    });
+    const urls = (entities as { urls?: unknown }).urls;
+    if (Array.isArray(urls)) {
+      for (const item of urls) {
+        if (!item || typeof item !== 'object') continue;
+        push(item.unwound_url);
+        push(item.expanded_url);
+        push(item.url);
+      }
+    }
   }
   const matches = text.match(/https?:\/\/[^\s<>)"']+/g) ?? [];
   matches.forEach(push);

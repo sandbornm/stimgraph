@@ -24,6 +24,7 @@ const OWNER_WRITERS = [
   'saveJevTopics',
   'applyJevLabels',
   'labelPendingBookmarks',
+  'runBookmarkImport',
 ];
 
 const ALLOWLIST = ['lib/background-sync.ts'];

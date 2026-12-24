@@ -6,6 +6,9 @@ export type OwnerTable = {
 export const OWNER_SCOPED_TABLES: readonly OwnerTable[] = [
   { table: 'bookmark_observations', column: 'owner_id' },
   { table: 'bookmark_sync_state', column: 'owner_id' },
+  { table: 'import_runs', column: 'owner_id' },
+  { table: 'import_pending', column: 'owner_id' },
+  { table: 'import_hydration_cooldowns', column: 'owner_id' },
   { table: 'bookmark_topics', column: 'owner_id' },
   { table: 'jev_labels', column: 'owner_id' },
   { table: 'jev_topic_config', column: 'owner_id' },
