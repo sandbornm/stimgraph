@@ -68,7 +68,34 @@ export default defineConfig(async () => {
       ...(hasHostingConfig ? [sites()] : []),
       cloudflare({
         viteEnvironment: { name: 'rsc', childEnvironments: ['ssr'] },
-        config: localBindingConfig,
+        config: (loadedConfig) => ({
+          ...loadedConfig,
+          worker: {
+            ...loadedConfig.worker,
+            entrypoint: localBindingConfig.main,
+            compatibilityFlags: [
+              ...new Set([
+                ...(loadedConfig.worker.compatibilityFlags ?? []),
+                ...localBindingConfig.compatibility_flags,
+              ]),
+            ],
+            env: {
+              ...loadedConfig.worker.env,
+              ...Object.fromEntries(
+                localBindingConfig.d1_databases.map((db) => [
+                  db.binding,
+                  { type: 'd1' as const, name: db.database_name, id: db.database_id },
+                ]),
+              ),
+              ...Object.fromEntries(
+                localBindingConfig.r2_buckets.map((bucket) => [
+                  bucket.binding,
+                  { type: 'r2' as const, name: bucket.bucket_name },
+                ]),
+              ),
+            },
+          },
+        }),
       }),
     ],
   };
