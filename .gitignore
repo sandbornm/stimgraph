@@ -21,6 +21,7 @@ dist/
 .DS_Store
 tsconfig.tsbuildinfo
 .wrangler/
+.cloudflare/
 .tailnet/
 
 # Hosting project config (contains a project ID; keep local)
