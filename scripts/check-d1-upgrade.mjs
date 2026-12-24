@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { isSecretEnvPath } from './tailnet-secret-paths.mjs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,13 +24,32 @@ async function freePort() {
   });
 }
 
-function copySource(destination) {
+const previousRevision = 'dd672389c55cf430886b8d2d1ee31030412dea3a';
+
+function git(args, cwd = root) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error('git ' + args.join(' ') + ' failed\n' + (result.stderr || ''));
+  return result.stdout;
+}
+
+function copyTrackedSource(destination, revision) {
   mkdirSync(destination, { recursive: true });
-  for (const name of readdirSync(root)) {
-    if (['node_modules', '.git', '.wrangler', '.cloudflare', '.next', 'dist', '.vinext'].includes(name)) continue;
-    if (name.startsWith('.env') && name !== '.env.example') continue;
-    cpSync(join(root, name), join(destination, name), { recursive: true });
+  const listed = revision
+    ? git(['ls-tree', '-r', '--name-only', revision]).split('\n')
+    : git(['ls-files']).split('\n');
+  for (const name of listed) {
+    if (!name || isSecretEnvPath(name) || name.split('/').includes('.tailnet')) continue;
+    const target = join(destination, name);
+    mkdirSync(resolve(target, '..'), { recursive: true });
+    if (revision) writeFileFromGit(revision, name, target);
+    else cpSync(join(root, name), target);
   }
+}
+
+function writeFileFromGit(revision, name, target) {
+  const result = spawnSync('git', ['show', revision + ':' + name], { cwd: root });
+  if (result.status !== 0) throw new Error('git show failed for ' + name);
+  writeFileSync(target, result.stdout);
 }
 
 function findD1(directory) {
@@ -81,19 +101,13 @@ const upgraded = join(work, 'upgraded');
 let previousServer;
 let upgradedServer;
 try {
-  copySource(previous);
-  const manifest = JSON.parse(readFileSync(join(previous, 'package.json'), 'utf8'));
-  assert.equal(manifest.devDependencies['@cloudflare/vite-plugin'], '2.2.2', 'upgrade check expects the plugin version from this branch');
-  manifest.devDependencies['@cloudflare/vite-plugin'] = '1.66.0';
-  writeFileSync(join(previous, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
-  let vite = readFileSync(join(previous, 'vite.config.ts'), 'utf8');
-  vite = vite.replace("        persistState: { path: '.wrangler/state' },\n", '');
-  const start = vite.indexOf('        config: (loadedConfig) => ({');
-  const end = vite.indexOf('        }),', start);
-  assert.ok(start !== -1 && end !== -1, 'upgrade check should find the plugin 2 config callback');
-  vite = vite.slice(0, start) + '        config: localBindingConfig,' + vite.slice(end + '        }),'.length);
-  writeFileSync(join(previous, 'vite.config.ts'), vite);
-  const install = spawn('corepack', ['pnpm', 'install', '--ignore-scripts', '--no-frozen-lockfile'], {
+  if (spawnSync('git', ['cat-file', '-e', previousRevision + '^{commit}'], { cwd: root }).status !== 0) {
+    git(['fetch', 'origin', 'main']);
+  }
+  copyTrackedSource(previous, previousRevision);
+  const previousManifest = JSON.parse(readFileSync(join(previous, 'package.json'), 'utf8'));
+  assert.equal(previousManifest.devDependencies['@cloudflare/vite-plugin'], '1.66.0', 'pre-upgrade revision should pin the previous Cloudflare plugin');
+  const install = spawn('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], {
     cwd: previous,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true' },
@@ -115,7 +129,7 @@ try {
   seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ownerId, postId, 'author-1', 'author_one', 'Author One', bookmarkText, now);
   seeded.close();
 
-  copySource(upgraded);
+  copyTrackedSource(upgraded);
   symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
   cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
   upgradedServer = await startDev(upgraded, await freePort());
