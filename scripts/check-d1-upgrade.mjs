@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createServer } from 'node:net';
+
+const root = process.cwd();
+const ownerId = 'upgrade-owner';
+const postId = 'upgrade-post';
+const bookmarkText = 'bookmark kept across the plugin upgrade';
+const sessionId = 'upgrade-session';
+
+async function freePort() {
+  return await new Promise((done, fail) => {
+    const server = createServer();
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  });
+}
+
+function copySource(destination) {
+  mkdirSync(destination, { recursive: true });
+  for (const name of readdirSync(root)) {
+    if (['node_modules', '.git', '.wrangler', '.cloudflare', '.next', 'dist', '.vinext'].includes(name)) continue;
+    if (name.startsWith('.env') && name !== '.env.example') continue;
+    cpSync(join(root, name), join(destination, name), { recursive: true });
+  }
+}
+
+function findD1(directory) {
+  const folder = join(directory, '.wrangler/state/v3/d1/miniflare-D1DatabaseObject');
+  assert.ok(existsSync(folder), 'previous plugin should persist D1 under .wrangler/state/v3');
+  const file = readdirSync(folder).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+  assert.ok(file, 'previous plugin should create a D1 database file');
+  return join(folder, file);
+}
+
+async function startDev(directory, port) {
+  const child = spawn(resolve(root, 'node_modules/.bin/vinext'), ['dev', '--port', String(port), '--strictPort'], {
+    cwd: directory,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH,
+      HOME: directory,
+      TMPDIR: directory,
+      CI: 'true',
+      WRANGLER_SEND_METRICS: 'false',
+    },
+  });
+  let log = '';
+  child.stdout.on('data', (chunk) => { log += chunk; });
+  child.stderr.on('data', (chunk) => { log += chunk; });
+  const origin = 'http://127.0.0.1:' + port;
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) break;
+    try {
+      const response = await fetch(origin + '/api/health', { signal: AbortSignal.timeout(5000) });
+      if (response.status === 200) return { child, origin, log: () => log };
+    } catch {}
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  child.kill('SIGTERM');
+  throw new Error('dev server did not become ready\n' + log);
+}
+
+async function stopDev(server) {
+  if (!server || server.child.exitCode !== null) return;
+  server.child.kill('SIGTERM');
+  await new Promise((done) => server.child.once('exit', done));
+}
+
+const work = mkdtempSync(join(tmpdir(), 'stimgraph-d1-upgrade-'));
+const previous = join(work, 'previous');
+const upgraded = join(work, 'upgraded');
+let previousServer;
+let upgradedServer;
+try {
+  copySource(previous);
+  const manifest = JSON.parse(readFileSync(join(previous, 'package.json'), 'utf8'));
+  assert.equal(manifest.devDependencies['@cloudflare/vite-plugin'], '2.2.2', 'upgrade check expects the plugin version from this branch');
+  manifest.devDependencies['@cloudflare/vite-plugin'] = '1.66.0';
+  writeFileSync(join(previous, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
+  let vite = readFileSync(join(previous, 'vite.config.ts'), 'utf8');
+  vite = vite.replace("        persistState: { path: '.wrangler/state' },\n", '');
+  const start = vite.indexOf('        config: (loadedConfig) => ({');
+  const end = vite.indexOf('        }),', start);
+  assert.ok(start !== -1 && end !== -1, 'upgrade check should find the plugin 2 config callback');
+  vite = vite.slice(0, start) + '        config: localBindingConfig,' + vite.slice(end + '        }),'.length);
+  writeFileSync(join(previous, 'vite.config.ts'), vite);
+  const install = spawn('corepack', ['pnpm', 'install', '--ignore-scripts', '--no-frozen-lockfile'], {
+    cwd: previous,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true' },
+  });
+  let installLog = '';
+  install.stdout.on('data', (chunk) => { installLog += chunk; });
+  install.stderr.on('data', (chunk) => { installLog += chunk; });
+  const installCode = await new Promise((done) => install.once('exit', done));
+  assert.equal(installCode, 0, 'installing the previous Cloudflare plugin failed\n' + installLog);
+  const previousVersion = JSON.parse(readFileSync(join(previous, 'node_modules/@cloudflare/vite-plugin/package.json'), 'utf8')).version;
+  assert.equal(previousVersion, '1.66.0', 'seed project should run the previous Cloudflare plugin');
+
+  previousServer = await startDev(previous, await freePort());
+  await stopDev(previousServer);
+  previousServer = undefined;
+  const seeded = new DatabaseSync(findD1(previous));
+  const now = Date.now();
+  seeded.prepare('INSERT OR REPLACE INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, ownerId, 'seeded-session', now + 86400_000, now, now);
+  seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ownerId, postId, 'author-1', 'author_one', 'Author One', bookmarkText, now);
+  seeded.close();
+
+  copySource(upgraded);
+  symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
+  cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
+  upgradedServer = await startDev(upgraded, await freePort());
+  const health = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
+  assert.equal(health.status, 200, 'upgraded app should serve health\n' + upgradedServer.log());
+  const body = await health.json();
+  assert.equal(body.connectedAccounts, 1, 'upgraded app should still see the session stored by the previous plugin');
+  assert.equal(existsSync(join(upgraded, '.cloudflare/state')), false, 'upgraded app should not move local state to .cloudflare/state');
+  const kept = new DatabaseSync(findD1(upgraded));
+  const bookmark = kept.prepare('SELECT owner_id, text FROM bookmarks WHERE post_id = ?').get(postId);
+  const session = kept.prepare('SELECT owner_id FROM x_sessions WHERE id = ?').get(sessionId);
+  kept.close();
+  assert.equal(bookmark?.owner_id, ownerId, 'bookmark owner should survive the plugin upgrade');
+  assert.equal(bookmark?.text, bookmarkText, 'bookmark text should survive the plugin upgrade');
+  assert.equal(session?.owner_id, ownerId, 'session owner should survive the plugin upgrade');
+  console.log('D1 upgrade check passed: bookmark and owner stored by plugin 1.66.0 are still present under .wrangler/state after the upgrade');
+} finally {
+  await stopDev(previousServer);
+  await stopDev(upgradedServer);
+  rmSync(work, { recursive: true, force: true });
+}

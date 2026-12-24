@@ -57,6 +57,8 @@ jobs:
         env:
           PLAYWRIGHT_FROM: ${{ runner.temp }}/playwright/package.json
         run: node scripts/check-worker-output.mjs
+      - name: Check local D1 state survives the Cloudflare plugin upgrade
+        run: node scripts/check-d1-upgrade.mjs
 
   minimum-node:
     name: Self-host quick start on minimum Node (22.19)
