@@ -18,7 +18,7 @@
 
 ## Quick Start (Local)
 
-Requires Git and Node.js 22.13+ (Node 24 LTS recommended for always-on SQLite mode) with Corepack:
+Requires Git and Node.js 22.19+ (Node 24 LTS recommended for always-on SQLite mode) with Corepack:
 
 ```sh
 git clone https://github.com/sandbornm/stimgraph.git

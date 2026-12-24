@@ -15,10 +15,6 @@ concurrency:
 
 env:
   NEXT_TELEMETRY_DISABLED: '1'
-  X_CLIENT_ID: stimgraph-inert-test
-  X_CLIENT_SECRET: stimgraph-inert-test-secret
-  STIMGRAPH_TOKEN_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
-  X_REDIRECT_URI: http://127.0.0.1:3012/api/auth/x/callback
   XAI_API_KEY: ''
   STIMGRAPH_BACKGROUND_POLL: 'false'
   WRANGLER_SEND_METRICS: 'false'
@@ -28,6 +24,11 @@ jobs:
     name: Check + build (Node 22)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      X_CLIENT_ID: stimgraph-inert-test
+      X_CLIENT_SECRET: stimgraph-inert-test-secret
+      STIMGRAPH_TOKEN_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+      X_REDIRECT_URI: http://127.0.0.1:3012/api/auth/x/callback
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -46,10 +47,61 @@ jobs:
           pnpm run build
           pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
 
+  minimum-node:
+    name: Self-host quick start on minimum Node (22.19)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: node --version
+      - name: Start the README quick start (npm run self-host) from a fresh clone
+        env:
+          npm_config_engine_strict: "true"
+        run: |
+          npm run self-host > self-host.log 2>&1 &
+          echo $! > self-host.pid
+      - name: Wait for the demo page
+        run: |
+          for i in $(seq 1 90); do
+            if ! kill -0 "$(cat self-host.pid)" 2>/dev/null; then
+              echo "self-host exited before serving"; cat self-host.log; exit 1
+            fi
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3001/ || true)
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          cat self-host.log
+          test "$code" = "200"
+      - name: Install Playwright Chromium for the browser smoke test
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          cd "$RUNNER_TEMP/playwright"
+          npm init -y > /dev/null
+          npm install --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Smoke-test the demo in a browser and confirm X is not configured
+        env:
+          PLAYWRIGHT_FROM: ${{ runner.temp }}/playwright/package.json
+        run: node scripts/smoke-self-host.mjs http://127.0.0.1:3001
+      - name: Stop the quick-start server
+        if: always()
+        run: |
+          if [ -f self-host.pid ]; then kill "$(cat self-host.pid)" 2>/dev/null || true; fi
+
   local-runtime:
     name: Local SQLite runtime integration (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      X_CLIENT_ID: stimgraph-inert-test
+      X_CLIENT_SECRET: stimgraph-inert-test-secret
+      STIMGRAPH_TOKEN_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+      X_REDIRECT_URI: http://127.0.0.1:3012/api/auth/x/callback
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
