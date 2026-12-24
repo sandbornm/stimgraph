@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { resumeMismatch, runImport } from './bookmark-import-run.ts';
+import { checkImportResume, runImport } from './bookmark-import-run.ts';
 import { applyImportRows, existingForSync, settlePendingStatements, listPendingHydration, readBookmarkCoverage, startImportRun } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { createTestD1 } from './test-d1.ts';
@@ -177,16 +177,17 @@ describe('runImport', () => {
     assert.equal(Number((await d1.prepare("SELECT COUNT(*) AS n FROM import_pending WHERE post_id = '880002'").first<{ n: number }>())?.n), 0);
   });
 
-  it('detects a mismatched upload before any hydration work, and never for a fresh or finished run', async () => {
+  it('validates resume IDs and fingerprints for interrupted and completed runs', async () => {
     const rows = Array.from({ length: 50 }, (_, index) => row(String(890001 + index)));
     const failed = await runImport(failingAfter(1), { ...base, ownerId: 'check', rows, hydratedRows: [], queue: [] });
     const input = { ownerId: 'check', rows, idsOnly: [] as string[], idTimes: {} as Record<string, number> };
-    assert.equal(await resumeMismatch(d1, { ...input, resumeRunId: failed.runId }), false);
-    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: failed.runId }), true);
-    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1) }), false);
-    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: 'no-such-run' }), false);
+    assert.equal((await checkImportResume(d1, { ...input, resumeRunId: failed.runId })).error, undefined);
+    assert.equal((await checkImportResume(d1, { ...input, rows: rows.slice(1), resumeRunId: failed.runId })).error, 'resume_mismatch');
+    assert.equal((await checkImportResume(d1, { ...input, rows: rows.slice(1) })).error, undefined);
+    assert.equal((await checkImportResume(d1, { ...input, resumeRunId: 'no-such-run' })).error, 'resume_not_found');
     const done = await runImport(d1, { ...base, ownerId: 'check', rows, hydratedRows: [], queue: [], resumeRunId: failed.runId });
-    assert.equal(await resumeMismatch(d1, { ...input, rows: rows.slice(1), resumeRunId: done.runId }), false);
+    assert.equal((await checkImportResume(d1, { ...input, rows: rows.slice(1), resumeRunId: done.runId })).error, 'resume_mismatch');
+    assert.equal((await checkImportResume(d1, { ...input, resumeRunId: done.runId })).previous?.status, 'complete');
   });
 
   it('does not count an id X just marked unavailable as pending in run history', async () => {

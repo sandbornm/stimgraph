@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { webcrypto } from 'node:crypto';
@@ -170,6 +170,61 @@ try {
   assert.deepEqual([deferred.hydration.attempted, deferred.hydration.hydrated, deferred.hydration.remaining], [2, 1, 1]);
   assert.equal(db.prepare("SELECT last_error FROM import_pending WHERE post_id = '900700'").get().last_error, 'retry later');
 
+  const lookupLog = resolve(dir, 'lookups.jsonl');
+  const lookups = () => existsSync(lookupLog)
+    ? readFileSync(lookupLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)).flat()
+    : [];
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, lookupDelay: 300, omitLookupId: '777778' }));
+  const overlappingIds = '900550\n777778';
+  await importPost('?hydrate=off', overlappingIds);
+  const firstRequest = importPost('', overlappingIds, withSession);
+  await waitFor(() => lookups().includes('777778'));
+  const secondRequest = importPost('', overlappingIds, withSession);
+  const [firstImport, secondImport] = await Promise.all([firstRequest, secondRequest].map(async (request) => {
+    const response = await request;
+    assert.equal(response.status, 200);
+    return response.json();
+  }));
+  assert.equal(firstImport.hydration.hydrated, 1);
+  assert.equal(secondImport.hydration.hydrated, 0);
+  for (const postId of overlappingIds.split('\n')) {
+    assert.equal(lookups().filter((id) => id === postId).length, 1);
+  }
+  const omitted = db.prepare("SELECT attempts, status FROM import_pending WHERE post_id = '777778'").get();
+  assert.deepEqual([omitted.attempts, omitted.status], [1, 'pending']);
+
+  const beforeResume = lookups().length;
+  const runsBefore = db.prepare('SELECT COUNT(*) AS n FROM import_runs').get().n;
+  const resumeQuery = `?resume=${firstImport.runId}`;
+  assert.equal((await importPost(resumeQuery, '900551', withSession)).status, 409);
+  assert.equal((await importPost(`?resume=${webcrypto.randomUUID()}`, '900551', withSession)).status, 404);
+  const resumed = await importPost(resumeQuery, overlappingIds, withSession);
+  assert.equal(resumed.status, 200);
+  const replay = await resumed.json();
+  for (const field of ['runId', 'status', 'inserted', 'upgraded', 'unchanged', 'skipped']) {
+    assert.equal(replay[field], firstImport[field]);
+  }
+  assert.equal(replay.hydration.hydrated, firstImport.hydration.hydrated);
+  assert.equal(replay.hydration.attempted, 0);
+  assert.equal(lookups().length, beforeResume);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM import_runs').get().n, runsBefore);
+
+  const deferredIds = Array.from({ length: 501 }, (_, index) => String(910001 + index));
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, deferLookups: true }));
+  const initial = await importPost('', deferredIds.join('\n'), withSession);
+  assert.equal(initial.status, 200);
+  assert.equal((await initial.json()).hydration.attempted, 500);
+  const attemptsFor = (id) => db.prepare('SELECT attempts FROM import_pending WHERE post_id = ?').get(id).attempts;
+  assert.equal(attemptsFor(deferredIds[0]), 1);
+  assert.equal(attemptsFor(deferredIds[500]), 0);
+  const beforeRetry = lookups().length;
+  writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog }));
+  const retryBatch = await importPost('', deferredIds.join('\n'), withSession);
+  assert.equal(retryBatch.status, 200);
+  assert.equal(lookups()[beforeRetry], deferredIds[500]);
+  assert.equal(attemptsFor(deferredIds[500]), 1);
+
+  writeFileSync(scenario, JSON.stringify({ count: 125, revokeFailure: 503 }));
   const disconnect = { method: 'POST' };
   const pending = await request('/api/auth/x/disconnect', cookie, disconnect);
   assert.deepEqual(await pending.json(), { disconnected: true, revoked: false, revocationPending: true });

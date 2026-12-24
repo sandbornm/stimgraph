@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 if (process.env.X_CLIENT_ID !== 'stimgraph-local-test' || !process.env.STIMGRAPH_TEST_SCENARIO) {
   throw new Error('Mock provider requires the isolated test environment.');
 }
@@ -23,11 +23,16 @@ globalThis.fetch = async (input, init) => {
     if (url.pathname === '/2/oauth2/token') return Response.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
     if (url.pathname === '/2/tweets') {
       const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean);
+      if (scenario.lookupLog) appendFileSync(scenario.lookupLog, JSON.stringify(ids) + '\n');
+      if (scenario.lookupDelay) await new Promise((done) => setTimeout(done, scenario.lookupDelay));
+      if (scenario.deferLookups) {
+        return Response.json({ errors: ids.map((postId) => ({ resource_id: postId, type: 'https://api.twitter.com/2/problems/usage-capped' })) });
+      }
       const known = ids.filter((postId) => Number(postId) >= 900000 && Number(postId) < 900600);
       return Response.json({
         data: known.map((postId) => ({ id: postId, text: `Hydrated post ${postId}`, author_id: 'fixture-author', created_at: '2021-02-03T04:05:06.000Z' })),
         includes: { users: [{ id: 'fixture-author', username: 'fixture', name: 'Fixture' }] },
-        errors: ids.filter((postId) => !known.includes(postId)).map((postId) => ({ resource_id: postId, value: postId, type: postId === '900700' ? 'https://api.twitter.com/2/problems/usage-capped' : 'https://api.twitter.com/2/problems/resource-not-found' })),
+        errors: ids.filter((postId) => !known.includes(postId) && postId !== scenario.omitLookupId).map((postId) => ({ resource_id: postId, value: postId, type: postId === '900700' ? 'https://api.twitter.com/2/problems/usage-capped' : 'https://api.twitter.com/2/problems/resource-not-found' })),
       });
     }
     if (scenario.failure) return Response.json({}, { status: scenario.failure, headers: { 'Retry-After': '900' } });

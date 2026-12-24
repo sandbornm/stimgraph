@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { dropUnavailableIds, filterNonApiIds, loadImportOverview, loadPendingHydrationIds, runBookmarkImport, uploadMismatchesRun } from '@/db/bookmark-import';
+import { checkUploadResume, filterNonApiIds, loadHydrationIds, loadImportOverview, runBookmarkImport } from '@/db/bookmark-import';
 import { withLiveOwner } from '@/lib/live-owner-bind';
 import {
   MAX_IMPORT_BYTES,
@@ -36,6 +36,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const requestedAt = Date.now();
   const ownerId = await resolveOwnerId(request);
   if (!ownerId) return NextResponse.json({ error: 'An authenticated owner is required.' }, { status: 401, headers });
 
@@ -62,71 +63,69 @@ export async function POST(request: NextRequest) {
       { status: 400, headers });
   }
 
-  if (await uploadMismatchesRun({ ownerId, rows: parsed.rows, idsOnly: parsed.idsOnly, idTimes: parsed.idTimes, resumeRunId: resumeParam ?? undefined })) {
-    return NextResponse.json({ error: 'This upload differs from the run being resumed. Send the original file or start a new import.' },
-      { status: 409, headers });
-  }
-
-  const active = hydrateMode === 'off' ? null : await getActiveXSession(request);
+  const resume = { ownerId, rows: parsed.rows, idsOnly: parsed.idsOnly, idTimes: parsed.idTimes, resumeRunId: resumeParam ?? undefined };
+  const preflight = await checkUploadResume(resume);
+  const active = hydrateMode === 'off' || preflight.error || preflight.previous?.status === 'complete'
+    ? null : await getActiveXSession(request);
   const session = active && active.session.profile.id === ownerId ? active.session : null;
 
-  const wantsAuthor = parsed.rows.filter(needsAuthorHydration).map((row) => row.postId);
-  const fromPayload = await filterNonApiIds(ownerId, [...parsed.idsOnly, ...wantsAuthor]);
-  const carried = hydrateMode === 'off' ? [] : await loadPendingHydrationIds(ownerId, MAX_HYDRATE_PER_REQUEST);
-  const candidates = [...new Set([...await dropUnavailableIds(ownerId, fromPayload), ...carried])];
-  const attempt = session ? candidates.slice(0, MAX_HYDRATE_PER_REQUEST) : [];
+  const outcome = await withLiveOwner(ownerId, async () => {
+    const state = resumeParam && !preflight.error && preflight.previous?.status !== 'complete'
+      ? await checkUploadResume(resume) : preflight;
+    if (state.error === 'resume_not_found') {
+      return NextResponse.json({ error: 'Import run not found.' }, { status: 404, headers });
+    }
+    if (state.error === 'resume_mismatch') {
+      return NextResponse.json({ error: 'This upload differs from the run being resumed. Send the original file or start a new import.' },
+        { status: 409, headers });
+    }
 
-  const hydration: HydrationResult = attempt.length && session
-    ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
-    : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [] };
-  const hydratedIds = hydration.rows.map((row) => row.postId);
-  const rowTimes = new Map(parsed.rows.map((row) => [row.postId, row.bookmarkedAt]));
-
-  const outcome = await withLiveOwner(ownerId, () => runBookmarkImport({
-    ownerId,
-    format: parsed.format,
-    label: cleanLabel(params.get('label')),
-    rows: parsed.rows,
-    hydratedRows: hydration.rows,
-    skipped: parsed.skipped,
-    idsOnly: parsed.idsOnly,
-    idTimes: parsed.idTimes,
-    queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: rowTimes.get(postId) ?? parsed.idTimes[postId] })),
-    unavailableIds: hydration.missing,
-    ambiguousIds: hydration.ambiguous,
-    deferredIds: hydration.deferred,
-    resumeRunId: resumeParam ?? undefined,
-  }));
+    const completed = state.previous?.status === 'complete';
+    const wantsAuthor = parsed.rows.filter(needsAuthorHydration).map((row) => row.postId);
+    const fromPayload = completed ? [] : await filterNonApiIds(ownerId, [...parsed.idsOnly, ...wantsAuthor]);
+    const attempt = session && !completed ? await loadHydrationIds(ownerId, fromPayload, MAX_HYDRATE_PER_REQUEST, requestedAt) : [];
+    const hydration: HydrationResult = attempt.length && session
+      ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
+      : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [] };
+    const rowTimes = new Map(parsed.rows.map((row) => [row.postId, row.bookmarkedAt]));
+    const result = await runBookmarkImport({
+      ...resume,
+      format: parsed.format,
+      label: cleanLabel(params.get('label')),
+      hydratedRows: hydration.rows,
+      skipped: parsed.skipped,
+      queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: rowTimes.get(postId) ?? parsed.idTimes[postId] })),
+      unavailableIds: hydration.missing,
+      ambiguousIds: hydration.ambiguous,
+      deferredIds: hydration.deferred,
+    });
+    const overview = await loadImportOverview(ownerId);
+    const body = {
+      runId: result.runId,
+      status: result.status,
+      error: result.error,
+      format: parsed.format,
+      received,
+      inserted: result.inserted,
+      upgraded: result.upgraded,
+      unchanged: result.unchanged,
+      skipped: result.skipped ?? parsed.skipped,
+      duplicates: parsed.duplicates,
+      resumedFrom: result.resumedFrom,
+      hydration: {
+        available: Boolean(session),
+        attempted: attempt.length,
+        hydrated: result.hydrated ?? hydration.rows.length,
+        unavailable: hydration.missing.length,
+        remaining: overview.coverage.pendingHydration,
+        error: hydration.error,
+      },
+      coverage: overview.coverage,
+      details: parsed.errors,
+    };
+    const response = NextResponse.json(body, { status: result.status === 'complete' ? 200 : 500, headers });
+    return active && session ? withRenewedSession(response, request, active.renewedCookie) : response;
+  });
   if (!outcome.live) return NextResponse.json({ error: outcome.error }, { status: 401, headers });
-  const result = outcome.value;
-  if (result.error === 'resume_mismatch') {
-    return NextResponse.json({ error: 'This upload differs from the run being resumed. Send the original file or start a new import.', runId: result.runId },
-      { status: 409, headers });
-  }
-  const overview = await loadImportOverview(ownerId);
-  const body = {
-    runId: result.runId,
-    status: result.status,
-    error: result.error,
-    format: parsed.format,
-    received,
-    inserted: result.inserted,
-    upgraded: result.upgraded,
-    unchanged: result.unchanged,
-    skipped: parsed.skipped,
-    duplicates: parsed.duplicates,
-    resumedFrom: result.resumedFrom,
-    hydration: {
-      available: Boolean(session),
-      attempted: attempt.length,
-      hydrated: hydratedIds.length,
-      unavailable: hydration.missing.length,
-      remaining: overview.coverage.pendingHydration,
-      error: hydration.error,
-    },
-    coverage: overview.coverage,
-    details: parsed.errors,
-  };
-  const response = NextResponse.json(body, { status: result.status === 'complete' ? 200 : 500, headers });
-  return active && session ? withRenewedSession(response, request, active.renewedCookie) : response;
+  return outcome.value;
 }

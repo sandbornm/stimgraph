@@ -14,7 +14,7 @@ import {
   resolvePendingHydration,
   startImportRun,
   syncUpsertStatements,
-  unavailableAmong,
+  selectHydrationIds,
 } from './bookmark-import-store.ts';
 import type { ImportRow } from './manual-import.ts';
 import { mapPosts } from './x-post-map.ts';
@@ -300,10 +300,39 @@ describe('bookmark import storage', () => {
 
   });
 
+  it('fills truncated API text and unions capture entities while retaining API provenance', async () => {
+    await live('truncated');
+    const handles = [{ username: 'ada' }];
+    const links = [{ expanded_url: 'https://example.com/link' }];
+    const api = row('900102', { text: 'A saved post…', source: 'x_api', authorId: '77',
+      entities: { mentions: handles }, metrics: { like_count: 4 } });
+    await run('truncated', 'truncated-1', [api]);
+    const capture = row('900102', { text: 'A saved post with a link #Rust', source: 'capture',
+      authorId: 'unknown', authorUsername: 'unknown', authorName: 'Unknown author',
+      entities: { urls: links, mentions: [...handles, { username: 'grace' }] }, hashtags: ['Rust'] });
+    assert.equal((await run('truncated', 'truncated-2', [capture])).upgraded, 1);
+    await d1.batch(syncUpsertStatements(d1, 'truncated', api, NOW + 1));
+    const after = await stored('truncated', api.postId);
+    assert.deepEqual([after?.source, after?.text, after?.author_id, after?.text_imported, after?.entities_imported],
+      ['x_api', capture.text, api.authorId, 1, 1]);
+    assert.deepEqual(JSON.parse(String(after?.entities_json)), capture.entities);
+    assert.equal(after?.metrics_json, JSON.stringify(api.metrics));
+    assert.equal((await d1.prepare("SELECT topic_id FROM bookmark_topics WHERE owner_id = 'truncated'").first())?.topic_id, 'rust');
+
+    const unrelated = { ...capture, text: 'A different and much longer text for the same saved post', entities: { urls: links } };
+    assert.equal((await run('truncated', 'truncated-3', [unrelated])).unchanged, 1);
+    assert.equal((await stored('truncated', api.postId))?.text, capture.text);
+    const extra = { ...unrelated, entities: { urls: [{ url: 'https://example.com/extra' }] } };
+    assert.equal((await run('truncated', 'truncated-4', [extra])).upgraded, 1);
+    const final = await stored('truncated', api.postId);
+    assert.equal(final?.text, capture.text);
+    assert.deepEqual(JSON.parse(String(final?.entities_json)), { ...capture.entities, urls: [...links, ...extra.entities.urls] });
+  });
+
   it('lists ids X already reported unavailable so a repeated upload does not retry them', async () => {
     await live('gone');
     await queuePendingHydration(d1, { ownerId: 'gone', runId: 'gone-1', items: ['1', '2', '3'].map((postId) => ({ postId })), now: NOW });
     await resolvePendingHydration(d1, { ownerId: 'gone', hydrated: [], unavailable: ['1', '2'], now: NOW });
-    assert.deepEqual([...await unavailableAmong(d1, 'gone', ['1', '2', '3', '4'])].sort(), ['1', '2']);
+    assert.deepEqual(await selectHydrationIds(d1, 'gone', ['1', '2', '3', '4'], 10, NOW + 1), ['3', '4']);
   });
 });

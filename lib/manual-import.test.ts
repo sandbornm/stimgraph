@@ -58,6 +58,18 @@ describe('X archive bookmarks.js', () => {
 });
 
 describe('generic capture json', () => {
+  it('fills author fields for duplicate captures with the same numeric author in either order', () => {
+    const sparse = { id: '10', text: 'saved', author_id: '99' };
+    const complete = { ...sparse, user: { username: 'ada', name: 'Ada', profile_image_url: 'https://img.example/ada.jpg' } };
+    for (const input of [[sparse, complete], [complete, sparse]]) {
+      const parsed = parseImportPayload(JSON.stringify(input));
+      assert.equal(parsed.duplicates, 1);
+      const row = parsed.rows[0];
+      assert.deepEqual([row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl],
+        ['99', 'ada', 'Ada', 'https://img.example/ada.jpg']);
+    }
+  });
+
   it('keeps unsafe integer ids exact', () => {
     const parsed = parseImportPayload('[{"id": 1881234567890123456, "text": "big", "author_id": 77, "username": "ada"}]');
     assert.equal(parsed.rows[0].postId, BIG_ID);

@@ -36,6 +36,8 @@ export type BookmarkImportOutcome = {
   unchanged: number;
   processed: number;
   resumedFrom: number;
+  hydrated?: number;
+  skipped?: number;
 };
 
 async function fingerprintOf(rows: ImportRow[], idsOnly: string[], idTimes: Record<string, number>) {
@@ -44,30 +46,36 @@ async function fingerprintOf(rows: ImportRow[], idsOnly: string[], idTimes: Reco
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function resumeMismatch(d1: D1Database, input: {
+export async function checkImportResume(d1: D1Database, input: {
   ownerId: string; rows: ImportRow[]; idsOnly: string[]; idTimes: Record<string, number>; resumeRunId?: string;
 }) {
-  if (!input.resumeRunId) return false;
+  if (!input.resumeRunId) return { previous: null };
   const previous = await loadImportRun(d1, input.ownerId, input.resumeRunId);
-  if (!previous || previous.status === 'complete') return false;
-  return previous.fingerprint !== await fingerprintOf(input.rows, input.idsOnly, input.idTimes);
+  if (!previous) return { previous, error: 'resume_not_found' as const };
+  if (previous.fingerprint !== await fingerprintOf(input.rows, input.idsOnly, input.idTimes)) {
+    return { previous, error: 'resume_mismatch' as const };
+  }
+  return { previous };
 }
 
 export async function runImport(d1: D1Database, input: BookmarkImportInput): Promise<BookmarkImportOutcome> {
   const now = Date.now();
-  const previous = input.resumeRunId ? await loadImportRun(d1, input.ownerId, input.resumeRunId) : null;
-  const fingerprint = await fingerprintOf(input.rows, input.idsOnly, input.idTimes);
-  const unfinished = previous && previous.status !== 'complete' ? previous : null;
-  if (unfinished && unfinished.fingerprint !== fingerprint) {
-    return { runId: unfinished.id, status: 'failed', error: 'resume_mismatch', inserted: 0, upgraded: 0, unchanged: 0,
-      processed: unfinished.processed, resumedFrom: unfinished.processed };
+  const { previous, error: resumeError } = await checkImportResume(d1, input);
+  if (resumeError) {
+    const processed = previous?.processed ?? 0;
+    return { runId: input.resumeRunId!, status: 'failed', error: resumeError, inserted: 0, upgraded: 0, unchanged: 0,
+      processed, resumedFrom: processed };
   }
-  const resumable = unfinished;
+  if (previous?.status === 'complete') {
+    const { id, inserted, upgraded, unchanged, processed, hydrated, skipped } = previous;
+    return { runId: id, status: 'complete', inserted, upgraded, unchanged, processed, resumedFrom: processed, hydrated, skipped };
+  }
+  const resumable = previous;
   const runId = resumable ? resumable.id : crypto.randomUUID();
   const startIndex = resumable ? resumable.processed : 0;
   if (resumable) await reopenImportRun(d1, input.ownerId, runId);
   else await startImportRun(d1, { id: runId, ownerId: input.ownerId, format: input.format, label: input.label,
-    total: input.rows.length, skipped: input.skipped, fingerprint, now });
+    total: input.rows.length, skipped: input.skipped, fingerprint: await fingerprintOf(input.rows, input.idsOnly, input.idTimes), now });
   try {
     await queuePendingHydration(d1, { ownerId: input.ownerId, runId, items: input.queue, now });
     const applied = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: input.rows, startIndex, now });
@@ -78,7 +86,7 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
       : row);
     const hydrated = await applyImportRows(d1, { ownerId: input.ownerId, runId, rows: hydratedRows, now, trackCursor: false });
     const hydratedIds = hydratedRows.map((row) => row.postId);
-    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, deferred: input.deferredIds, now });
+    await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, deferred: input.deferredIds, now: Date.now() });
     await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
       pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: hydratedIds.length, now: Date.now() });
     return { runId, status: 'complete', inserted: applied.inserted + hydrated.inserted, upgraded: applied.upgraded + hydrated.upgraded,

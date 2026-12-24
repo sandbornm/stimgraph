@@ -199,12 +199,17 @@ function authorQuality(row: ImportRow) {
 function mergeRows(existing: ImportRow, incoming: ImportRow): ImportRow {
   const [base, other] = prefersIncoming(existing, incoming) ? [incoming, existing] : [existing, incoming];
   const author = authorQuality(other) > authorQuality(base) ? other : base;
+  const fallback = author === base ? other : base;
+  const sameAuthor = author.authorId === fallback.authorId;
+  const populated = (value: string) => !['', 'unknown', 'Unknown author'].includes(value.trim());
   const longerJson = <T extends object>(a: T, b: T): T => JSON.stringify(b).length > JSON.stringify(a).length ? b : a;
   return {
     ...base,
     authorId: author.authorId,
-    authorUsername: author.authorUsername,
-    authorName: author.authorName,
+    authorUsername: sameAuthor && !populated(author.authorUsername) && populated(fallback.authorUsername)
+      ? fallback.authorUsername : author.authorUsername,
+    authorName: sameAuthor && !populated(author.authorName) && populated(fallback.authorName)
+      ? fallback.authorName : author.authorName,
     authorProfileImageUrl: author.authorProfileImageUrl ?? base.authorProfileImageUrl ?? other.authorProfileImageUrl,
     text: other.text.length > base.text.length ? other.text : base.text,
     createdAt: base.createdAt ?? other.createdAt,

@@ -133,8 +133,8 @@ export async function startImportRun(d1: D1Database, input: {
 }
 
 export async function loadImportRun(d1: D1Database, ownerId: string, runId: string) {
-  return d1.prepare('SELECT id, status, processed, total, fingerprint FROM import_runs WHERE owner_id = ? AND id = ?')
-    .bind(ownerId, runId).first<{ id: string; status: string; processed: number; total: number; fingerprint: string | null }>();
+  return d1.prepare('SELECT id, status, processed, fingerprint, inserted, upgraded, unchanged, skipped, hydrated FROM import_runs WHERE owner_id = ? AND id = ?')
+    .bind(ownerId, runId).first<ImportCounts & { id: string; status: string; processed: number; skipped: number; hydrated: number; fingerprint: string | null }>();
 }
 
 export async function reopenImportRun(d1: D1Database, ownerId: string, runId: string) {
@@ -167,6 +167,58 @@ const NOT_STORED_FROM_API = `NOT EXISTS (SELECT 1 FROM bookmarks b
 
 const RANK_ORDER: Record<ImportSource, number> = { archive: 1, capture: 2, x_api: 3 };
 
+const ENTITY_KEYS = { urls: 'expanded_url', mentions: 'username', hashtags: 'tag', cashtags: 'tag' } as const;
+
+function unionEntities(stored: Record<string, unknown>, incoming: Record<string, unknown>) {
+  let changed = false;
+  for (const [kind, field] of Object.entries(ENTITY_KEYS)) {
+    const additions = incoming[kind];
+    if (!Array.isArray(additions)) continue;
+    const current = stored[kind];
+    const items = Array.isArray(current) ? [...current] : [];
+    const keyOf = (item: unknown) => {
+      if (!item || typeof item !== 'object') return undefined;
+      const entity = item as Record<string, unknown>;
+      const key = entity[field] || (kind === 'urls' ? entity.url : undefined);
+      return typeof key === 'string' && key ? key : undefined;
+    };
+    const seen = new Set(items.map(keyOf));
+    for (const item of additions) {
+      const key = keyOf(item);
+      if (!key || seen.has(key)) continue;
+      items.push(item);
+      seen.add(key);
+    }
+    if (items.length > (Array.isArray(current) ? current.length : 0)) {
+      stored[kind] = items;
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(stored) : null;
+}
+
+async function fillApiRow(d1: D1Database, ownerId: string, row: ImportRow) {
+  const stored = await d1.prepare("SELECT text, entities_json, metrics_json FROM bookmarks WHERE owner_id = ? AND post_id = ? AND source = 'x_api'")
+    .bind(ownerId, row.postId).first<{ text: string; entities_json: string; metrics_json: string }>();
+  if (!stored) return null;
+  const incoming = row.text.trim();
+  const prefix = stored.text.trim();
+  const shortened = prefix.replace(/(?:…|\.\.\.)$/, '').trimEnd();
+  const extendsPrefix = (value: string) => value.length > 0 && incoming.length > value.length && incoming.startsWith(value);
+  const text = incoming !== prefix && (extendsPrefix(prefix) || extendsPrefix(shortened)) ? row.text : null;
+  const entities = unionEntities(JSON.parse(stored.entities_json), row.entities);
+  const metrics = Object.keys(row.metrics).length && !Object.keys(JSON.parse(stored.metrics_json)).length
+    ? JSON.stringify(row.metrics) : null;
+  if (text === null && entities === null && metrics === null) return null;
+  return d1.prepare(`UPDATE bookmarks SET text = COALESCE(?, text),
+    text_imported = CASE WHEN ? THEN 1 ELSE text_imported END,
+    entities_json = COALESCE(?, entities_json),
+    entities_imported = CASE WHEN ? THEN 1 ELSE entities_imported END,
+    metrics_json = COALESCE(?, metrics_json), bookmarked_at = COALESCE(bookmarked_at, ?)
+    WHERE owner_id = ? AND post_id = ? AND source = 'x_api'`)
+    .bind(text, Number(text !== null), entities, Number(entities !== null), metrics, row.bookmarkedAt ?? null, ownerId, row.postId);
+}
+
 export async function applyImportRows(d1: D1Database, input: {
   ownerId: string; runId: string; rows: ImportRow[]; startIndex?: number; now: number; trackCursor?: boolean;
 }): Promise<ImportCounts & { processed: number }> {
@@ -184,11 +236,12 @@ export async function applyImportRows(d1: D1Database, input: {
           FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json) AS excluded, bookmarks
           WHERE bookmarks.owner_id = ? AND bookmarks.post_id = ? AND (${IMPROVES})`)
           .bind(row.authorId, row.text, JSON.stringify(row.entities), JSON.stringify(row.metrics), input.ownerId, row.postId).first());
+      const fill = current === 'x_api' && row.source !== 'x_api' ? await fillApiRow(d1, input.ownerId, row) : null;
       if (current === undefined) chunkCounts.inserted += 1;
-      else if (writes) chunkCounts.upgraded += 1;
+      else if (writes || fill) chunkCounts.upgraded += 1;
       else chunkCounts.unchanged += 1;
-      if (writes) {
-        statements.push(upsertStatement(d1, input.ownerId, row, input.now));
+      if (writes || fill) {
+        statements.push(fill ?? upsertStatement(d1, input.ownerId, row, input.now));
         for (const hashtag of row.hashtags) {
           const topic = hashtagTopicId(hashtag);
           if (!topic) continue;
@@ -340,18 +393,6 @@ export async function existingForSync(d1: D1Database, ownerId: string, postIds: 
   return { found, needsObservation };
 }
 
-export async function unavailableAmong(d1: D1Database, ownerId: string, postIds: string[]) {
-  const found = new Set<string>();
-  for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
-    const slice = postIds.slice(index, index + PLACEHOLDER_BATCH);
-    const result = await d1.prepare(
-      `SELECT post_id FROM import_pending WHERE owner_id = ? AND status = 'unavailable' AND post_id IN (${slice.map(() => '?').join(',')})`,
-    ).bind(ownerId, ...slice).all<{ post_id: string }>();
-    for (const row of result.results) found.add(row.post_id);
-  }
-  return found;
-}
-
 export async function countPendingAmong(d1: D1Database, ownerId: string, postIds: string[]) {
   let total = 0;
   for (let index = 0; index < postIds.length; index += PLACEHOLDER_BATCH) {
@@ -364,11 +405,32 @@ export async function countPendingAmong(d1: D1Database, ownerId: string, postIds
   return total;
 }
 
+async function pendingHydrationBatch(d1: D1Database, ownerId: string, limit: number, requestedAt = Number.MAX_SAFE_INTEGER) {
+  const result = await d1.prepare(`SELECT p.post_id, p.attempts FROM import_pending p WHERE p.owner_id = ? AND p.status = 'pending'
+    AND ${NOT_STORED_FROM_API} AND (p.attempts = 0 OR p.updated_at < ?)
+    ORDER BY p.attempts ASC, p.created_at ASC, p.post_id ASC LIMIT ?`).bind(ownerId, requestedAt, limit).all<{ post_id: string; attempts: number }>();
+  return result.results;
+}
+
 export async function listPendingHydration(d1: D1Database, ownerId: string, limit: number) {
-  const result = await d1.prepare(`SELECT p.post_id FROM import_pending p WHERE p.owner_id = ? AND p.status = 'pending'
-    AND ${NOT_STORED_FROM_API}
-    ORDER BY p.attempts ASC, p.created_at ASC, p.post_id ASC LIMIT ?`).bind(ownerId, limit).all<{ post_id: string }>();
-  return result.results.map((row) => row.post_id);
+  return (await pendingHydrationBatch(d1, ownerId, limit)).map((row) => row.post_id);
+}
+
+export async function selectHydrationIds(d1: D1Database, ownerId: string, postIds: string[], limit: number, requestedAt: number) {
+  const carried = await pendingHydrationBatch(d1, ownerId, limit, requestedAt);
+  const unattempted = carried.filter((row) => row.attempts === 0).map((row) => row.post_id);
+  if (unattempted.length === limit) return unattempted;
+
+  const fresh: string[] = [];
+  const distinct = [...new Set(postIds)];
+  for (let index = 0; index < distinct.length && unattempted.length + fresh.length < limit; index += PLACEHOLDER_BATCH) {
+    const slice = distinct.slice(index, index + PLACEHOLDER_BATCH);
+    const queued = await d1.prepare(`SELECT post_id FROM import_pending WHERE owner_id = ?
+      AND post_id IN (${slice.map(() => '?').join(',')})`).bind(ownerId, ...slice).all<{ post_id: string }>();
+    const queuedIds = new Set(queued.results.map((row) => row.post_id));
+    fresh.push(...slice.filter((postId) => !queuedIds.has(postId)));
+  }
+  return [...unattempted, ...fresh, ...carried.filter((row) => row.attempts > 0).map((row) => row.post_id)].slice(0, limit);
 }
 
 export async function listImportRuns(d1: D1Database, ownerId: string, limit = 10): Promise<ImportRunSnapshot[]> {
