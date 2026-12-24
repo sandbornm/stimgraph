@@ -46,6 +46,20 @@ jobs:
           pnpm run build
           pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
 
+  minimum-node:
+    name: Install on minimum Node (22.19)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: node --version
+      - run: pnpm install --frozen-lockfile --ignore-scripts --engine-strict
+
   local-runtime:
     name: Local SQLite runtime integration (Node 24)
     runs-on: ubuntu-latest
