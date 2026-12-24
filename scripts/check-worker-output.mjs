@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { createRequire } from 'node:module';
 import { Miniflare, Log, LogLevel } from 'miniflare';
 import { builtWorkerOptions } from './worker-options.mjs';
 
@@ -132,7 +133,9 @@ try {
   for (const asset of referenced) {
     const url = new URL(asset, origin + '/');
     assert.ok(url.pathname.startsWith('/_next/static/'), 'client asset URL is outside /_next/static/: ' + asset);
-    const assetResponse = await fetch(url.href);
+    assert.equal(url.origin, origin, 'client asset should be served from the local Wrangler origin: ' + asset);
+    const assetResponse = await fetch(url.href, { redirect: 'manual' });
+    assert.ok(assetResponse.status < 300 || assetResponse.status >= 400, 'client asset should not redirect: ' + asset + ' -> ' + assetResponse.status);
     assert.equal(assetResponse.status, 200, 'client asset should be served by the deployed demo config with Worker-first routing: ' + asset);
     const type = assetResponse.headers.get('content-type') ?? '';
     const expected = url.pathname.endsWith('.css') ? /^text\/css\b/ : /^(?:text|application)\/javascript\b/;
@@ -141,6 +144,39 @@ try {
   }
   const missing = await fetch(origin + '/_next/static/chunks/stimgraph-missing-asset.js');
   assert.equal(missing.status, 404, 'a missing client asset should still return 404');
+  const requireFrom = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url);
+  const { chromium } = requireFrom('playwright');
+  const browser = await chromium.launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const failures = [];
+    const loadedChunks = [];
+    tab.on('pageerror', (error) => failures.push(String(error)));
+    tab.on('response', (response) => {
+      const path = new URL(response.url()).pathname;
+      if (path.startsWith('/_next/static/') && response.status() >= 400) failures.push(response.status() + ' ' + path);
+      if (path.startsWith('/_next/static/chunks/') && response.status() === 200) loadedChunks.push(path);
+    });
+    await tab.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//, (route) => route.abort());
+    await tab.goto(origin + '/', { waitUntil: 'domcontentloaded' });
+    const topics = tab.getByRole('navigation').getByRole('button', { name: 'Topics', exact: true });
+    await topics.waitFor({ timeout: 30000 });
+    await tab.waitForLoadState('networkidle').catch(() => {});
+    const before = new Set(loadedChunks);
+    const atlas = tab.getByRole('region', { name: 'Topic Atlas' });
+    for (let attempt = 0; attempt < 30 && !(await atlas.isVisible().catch(() => false)); attempt++) {
+      await topics.click();
+      await atlas.waitFor({ timeout: 1000 }).catch(() => {});
+    }
+    await atlas.waitFor({ timeout: 15000 });
+    await atlas.getByRole('list', { name: 'Topics' }).waitFor({ timeout: 15000 });
+    const lazyLoaded = loadedChunks.filter((path) => !before.has(path));
+    assert.ok(lazyLoaded.length > 0, 'opening Topic Atlas should load its lazy chunk from the built Worker');
+    assert.deepEqual(failures, [], 'built demo should not fail to load scripts, styles, or lazy chunks');
+    console.log('lazy view check passed: Topic Atlas opened and loaded ' + lazyLoaded.length + ' lazy chunk(s) from the deployed demo config');
+  } finally {
+    await browser.close();
+  }
   console.log('deployed demo config check passed: ' + referenced.length + ' referenced client assets served through wrangler.demo.json with Worker-first routing');
 } finally {
   wrangler.kill('SIGTERM');
