@@ -46,6 +46,8 @@ jobs:
         run: |
           pnpm run build
           pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
+      - name: Check built Worker bundle and asset paths
+        run: node scripts/check-worker-output.mjs
 
   minimum-node:
     name: Self-host quick start on minimum Node (22.19)
