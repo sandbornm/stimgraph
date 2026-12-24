@@ -47,7 +47,7 @@ jobs:
           pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
 
   minimum-node:
-    name: Install on minimum Node (22.19)
+    name: Self-host quick start on minimum Node (22.19)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,6 +59,29 @@ jobs:
           cache: pnpm
       - run: node --version
       - run: pnpm install --frozen-lockfile --ignore-scripts --engine-strict
+      - name: Start the README quick start (npm run self-host)
+        run: |
+          npm run self-host > self-host.log 2>&1 &
+          echo $! > self-host.pid
+      - name: Check the demo page is served
+        run: |
+          for i in $(seq 1 90); do
+            if ! kill -0 "$(cat self-host.pid)" 2>/dev/null; then
+              echo "self-host exited before serving"; cat self-host.log; exit 1
+            fi
+            code=$(curl -s -o page.html -w "%{http_code}" http://127.0.0.1:3001/ || true)
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          cat self-host.log
+          test "$code" = "200"
+          grep -q "<title>Stimgraph" page.html
+          grep -q "Personal Research Atlas" page.html
+          grep -q ">DEMO<" page.html
+      - name: Stop the quick-start server
+        if: always()
+        run: |
+          if [ -f self-host.pid ]; then kill "$(cat self-host.pid)" 2>/dev/null || true; fi
 
   local-runtime:
     name: Local SQLite runtime integration (Node 24)
