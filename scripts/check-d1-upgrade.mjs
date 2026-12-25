@@ -12,6 +12,7 @@ const ownerId = 'upgrade-owner';
 const postId = 'upgrade-post';
 const bookmarkText = 'bookmark kept across the plugin upgrade';
 const sessionId = 'upgrade-session';
+const tokenKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
 async function freePort() {
   return await new Promise((done, fail) => {
@@ -61,7 +62,9 @@ function findD1(directory) {
 }
 
 async function startDev(directory, port) {
-  const child = spawn(resolve(root, 'node_modules/.bin/vinext'), ['dev', '--port', String(port), '--strictPort'], {
+  const vinext = resolve(directory, 'node_modules/.bin/vinext');
+  assert.ok(existsSync(vinext), 'Vinext executable is missing at ' + vinext);
+  const child = spawn(vinext, ['dev', '--port', String(port), '--strictPort'], {
     cwd: directory,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -70,6 +73,7 @@ async function startDev(directory, port) {
       TMPDIR: directory,
       CI: 'true',
       WRANGLER_SEND_METRICS: 'false',
+      STIMGRAPH_TOKEN_KEY: tokenKey,
     },
   });
   let log = '';
@@ -123,13 +127,35 @@ try {
   previousServer = await startDev(previous, await freePort());
   await stopDev(previousServer);
   previousServer = undefined;
-  const seeded = new DatabaseSync(findD1(previous));
   const now = Date.now();
-  seeded.prepare('INSERT OR REPLACE INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, ownerId, 'seeded-session', now + 86400_000, now, now);
+  const expiresAt = now + 86400_000;
+  const sessionData = {
+    accessToken: 'inert-upgrade-access-token',
+    expiresAt,
+    profile: { id: ownerId, username: 'upgrade_owner', name: 'Upgrade Owner' },
+  };
+  const { subtle } = globalThis.crypto;
+  const key = await subtle.importKey('raw', Buffer.from(tokenKey, 'base64'), 'AES-GCM', false, ['encrypt']);
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: Buffer.from('v2.stimgraph:x-session', 'utf8') },
+    key,
+    Buffer.from(JSON.stringify(sessionData), 'utf8'),
+  );
+  const payload = `v2.${Buffer.from(iv).toString('base64url')}.${Buffer.from(ciphertext).toString('base64url')}`;
+  const seeded = new DatabaseSync(findD1(previous));
+  seeded.prepare('INSERT OR REPLACE INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, ownerId, payload, expiresAt, now, now);
   seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ownerId, postId, 'author-1', 'author_one', 'Author One', bookmarkText, now);
   seeded.close();
 
   copyTrackedSource(upgraded);
+  writeFileSync(join(upgraded, 'cloudflare.config.ts'), `export default {
+  worker: {
+    name: 'stimgraph',
+    compatibilityDate: '2026-12-17',
+    env: { STIMGRAPH_TOKEN_KEY: { type: 'secret' } },
+  },
+};\n`, { flag: 'wx' });
   symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
   cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
   upgradedServer = await startDev(upgraded, await freePort());
@@ -145,6 +171,22 @@ try {
   assert.equal(bookmark?.owner_id, ownerId, 'bookmark owner should survive the plugin upgrade');
   assert.equal(bookmark?.text, bookmarkText, 'bookmark text should survive the plugin upgrade');
   assert.equal(session?.owner_id, ownerId, 'session owner should survive the plugin upgrade');
+
+  const bookmarksUrl = upgradedServer.origin + '/api/agent/bookmarks';
+  const ownerResponse = await fetch(bookmarksUrl, {
+    headers: { Cookie: `stim_x_session=${sessionId}` },
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(ownerResponse.status, 200, 'upgraded app should authorize the seeded owner\n' + upgradedServer.log());
+  const { bookmarks } = await ownerResponse.json();
+  assert.ok(Array.isArray(bookmarks) && bookmarks.some((entry) => entry.id === postId && entry.text === bookmarkText),
+    'upgraded app should return the seeded bookmark to its owner');
+
+  const anonymousResponse = await fetch(bookmarksUrl, { signal: AbortSignal.timeout(10000) });
+  assert.equal(anonymousResponse.status, 401, 'upgraded app should deny bookmark reads without a session');
+  const anonymousBody = await anonymousResponse.json();
+  assert.ok(!anonymousBody.bookmarks?.some((entry) => entry.id === postId),
+    'upgraded app should not return the seeded bookmark without a session');
   console.log('D1 upgrade check passed: bookmark and owner stored by plugin 1.66.0 are still present under .wrangler/state after the upgrade');
 } finally {
   await stopDev(previousServer);
