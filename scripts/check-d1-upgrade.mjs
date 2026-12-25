@@ -20,10 +20,11 @@ const secondOwner = {
   bookmarkText: 'bookmark belonging to the second owner',
 };
 const tokenKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const fixtureRedirectUri = 'http://127.0.0.1:3001/api/auth/x/callback';
 const fixtureEnv = `STIMGRAPH_TOKEN_KEY=${tokenKey}
 X_CLIENT_ID=inert-upgrade-client
 X_CLIENT_SECRET=inert-upgrade-client-secret
-X_REDIRECT_URI=http://127.0.0.1:3001/api/auth/x/callback
+X_REDIRECT_URI=${fixtureRedirectUri}
 `;
 
 async function freePort() {
@@ -77,7 +78,7 @@ function findD1(directory) {
   return join(folder, file);
 }
 
-async function startDev(directory, port) {
+async function startDev(directory, port, overrides = {}) {
   const vinext = resolve(directory, 'node_modules/.bin/vinext');
   assert.ok(existsSync(vinext), 'Vinext executable is missing at ' + vinext);
   const child = spawn(vinext, ['dev', '--port', String(port), '--strictPort'], {
@@ -89,6 +90,7 @@ async function startDev(directory, port) {
       TMPDIR: directory,
       CI: 'true',
       WRANGLER_SEND_METRICS: 'false',
+      ...overrides,
     },
   });
   let log = '';
@@ -139,23 +141,43 @@ async function assertDevPageAssets(server) {
   const html = await page.text();
   const stylesheets = new Set();
   const scripts = new Set();
-  for (const [tag, rawElement] of html.matchAll(/<(link|script)\b[^>]*>/gi)) {
-    const element = rawElement.toLowerCase();
+  for (const [element, tagName] of html.matchAll(/<(link|script)\b[^>]*>/gi)) {
     const attributes = Object.fromEntries(
-      Array.from(tag.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
+      Array.from(element.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
         ([, name, doubleQuoted, singleQuoted, unquoted]) => [
           name.toLowerCase(), (doubleQuoted ?? singleQuoted ?? unquoted).replaceAll('&amp;', '&'),
         ]),
     );
     if (attributes.rel === 'stylesheet' && attributes.href) stylesheets.add(attributes.href);
-    const script = element === 'script' ? attributes.src : attributes.href;
-    if (element !== 'script' && attributes.rel !== 'modulepreload' && attributes.as !== 'script') continue;
-    if (script && /^\/(?:_next\/static\/|@)/.test(new URL(script, server.origin).pathname)) scripts.add(script);
+    const isScript = tagName.toLowerCase() === 'script';
+    if (!isScript && attributes.rel !== 'modulepreload' &&
+        !(attributes.rel === 'preload' && attributes.as === 'script')) continue;
+    const reference = isScript ? attributes.src : attributes.href;
+    if (!reference) continue;
+    const url = new URL(reference, server.origin);
+    if (url.origin === server.origin) scripts.add(url.href);
+  }
+  const rscBootstrapPath = '/@id/__x00__virtual:vite-rsc/entry-browser';
+  if ([...scripts].some((reference) => new URL(reference).pathname === rscBootstrapPath)) {
+    const embeddedRsc = Array.from(html.matchAll(/\.rsc\.push\(("(?:[^"\\]|\\.)*")\)<\/script>/g),
+      ([, chunk]) => JSON.parse(chunk)).join('');
+    const stringRows = new Map(Array.from(embeddedRsc.matchAll(/^([a-f0-9]+):("(?:[^"\\]|\\.)*")$/gm),
+      ([, row, value]) => ['$' + row, JSON.parse(value)]));
+    for (const [, metadata] of embeddedRsc.matchAll(/^[a-f0-9]+:I(\[[^\r\n]+\])$/gm)) {
+      const [moduleId] = JSON.parse(metadata);
+      const id = stringRows.get(moduleId) ?? moduleId;
+      if (typeof id !== 'string' || !id.startsWith('/app/')) continue;
+      const url = new URL(id.split('$$cache=')[0], server.origin);
+      if (url.origin === server.origin) scripts.add(url.href);
+    }
   }
   for (const [url] of html.matchAll(/\/_next\/static\/[^\s"'<>\\]+?\.css(?:\?[^\s"'<>\\]*)?/g)) {
     stylesheets.add(url.replaceAll('&amp;', '&'));
   }
   assert.ok(stylesheets.size > 0, 'upgraded dev page should reference a stylesheet');
+  const toolingPath = /^\/(?:@vite\/|@id\/|@react-refresh(?:\/|$)|node_modules\/\.vite\/)/;
+  assert.ok([...scripts].some((reference) => !toolingPath.test(new URL(reference).pathname)),
+    'upgraded dev page should reference an application JavaScript entry');
 
   for (const { urls, dest, accept, contentType } of [
     { urls: stylesheets, dest: 'style', accept: 'text/css,*/*;q=0.1', contentType: /^text\/css\b/i },
@@ -175,6 +197,17 @@ async function assertDevPageAssets(server) {
       assert.ok((await response.text()).trim(), 'upgraded dev asset should have a body: ' + reference);
     }
   }
+}
+
+async function assertOAuthRedirect(server, expectedUri, message) {
+  const response = await fetch(server.origin + '/api/auth/x/start', {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(response.status, 307, 'OAuth start should redirect to X');
+  const location = response.headers.get('location');
+  assert.ok(location, 'OAuth start should send a Location header');
+  assert.equal(new URL(location).searchParams.get('redirect_uri'), expectedUri, message);
 }
 
 async function checkCustomAssetRouting(routing) {
@@ -198,7 +231,10 @@ async function checkCustomAssetRouting(routing) {
       entrypoint: './worker.ts',
       compatibilityDate: '2026-05-15',
       assets: { runWorkerFirst: true },
-      env: { ASSETS: { type: 'assets' } },
+      env: {
+        ASSETS: { type: 'assets' },
+        X_REDIRECT_URI: { type: 'text', value: 'http://127.0.0.1:3001/default-callback' },
+      },
     },
   };
 `, { flag: 'wx' });
@@ -213,6 +249,7 @@ async function checkCustomAssetRouting(routing) {
     assert.equal(assetResponse.status, 200, 'custom ASSETS binding should serve the built asset\n' + routingServer.log());
     assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
       'custom ASSETS binding should serve the built asset as CSS');
+    await assertOAuthRedirect(routingServer, fixtureRedirectUri, '.env.local should override a configured text binding');
   } finally {
     await stopDev(routingServer);
   }
@@ -313,8 +350,25 @@ try {
   await assertDevPageAssets(upgradedServer);
   await stopDev(upgradedServer);
   upgradedServer = undefined;
+
+  rmSync(join(upgraded, '.env.local'));
+  writeFileSync(join(upgraded, '.dev.vars'), fixtureEnv + 'ASSETS=local\n', { flag: 'wx' });
+  const shadowTokenKey = Buffer.alloc(32, 1).toString('base64');
+  writeFileSync(join(upgraded, '.env.development'), `STIMGRAPH_TOKEN_KEY=${tokenKey}\nSTIMGRAPH_DEMO_ONLY=true\n`, { flag: 'wx' });
+  writeFileSync(join(upgraded, '.env.local'),
+    `STIMGRAPH_TOKEN_KEY=${shadowTokenKey}\nX_REDIRECT_URI=${fixtureRedirectUri}\n`, { flag: 'wx' });
+  const shellRedirectUri = 'http://127.0.0.1:3001/shell-callback';
+  upgradedServer = await startDev(upgraded, await freePort(), { X_REDIRECT_URI: shellRedirectUri });
+  const devVarsHealth = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
+  assert.equal(devVarsHealth.status, 200, 'upgraded app should serve health with .dev.vars\n' + upgradedServer.log());
+  assert.equal((await devVarsHealth.json()).configured, true, 'upgraded app should read X OAuth configuration from .dev.vars');
+  await assertOwnerBookmark(upgradedServer, 'upgraded with .dev.vars', firstOwner, secondOwner);
+  await assertOAuthRedirect(upgradedServer, shellRedirectUri, 'a shell value should override .dev.vars');
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+
   await checkCustomAssetRouting(join(work, 'routing'));
-  console.log('D1 upgrade check passed. Both owners kept their own bookmarks, the stock dev page assets loaded, and the custom ASSETS binding served CSS.');
+  console.log('D1 upgrade check passed. Owner bookmarks, local binding precedence, application JavaScript, and custom ASSETS routing verified.');
 } finally {
   await stopDev(previousServer);
   await stopDev(upgradedServer);

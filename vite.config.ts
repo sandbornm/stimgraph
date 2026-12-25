@@ -59,13 +59,17 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
   const localVars: NodeJS.Dict<string> = {};
   if (command === 'serve' && !isPreview) {
-    for (const file of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
-      if (!existsSync(file)) continue;
-      for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
-        if (appEnvName.test(name)) localVars[name] = value;
-      }
+    const devVarsFile = [`.dev.vars.${mode}`, '.dev.vars'].find((file) => existsSync(file));
+    const vinextDotenv: NodeJS.Dict<string> = {};
+    for (const file of ['.env', `.env.${mode}`, ...(mode === 'test' ? [] : ['.env.local']), `.env.${mode}.local`]) {
+      if (existsSync(file)) Object.assign(vinextDotenv, parseEnv(readFileSync(file, 'utf8')));
+    }
+    const fileVars = devVarsFile ? parseEnv(readFileSync(devVarsFile, 'utf8')) : vinextDotenv;
+    for (const [name, value] of Object.entries(fileVars)) {
+      if (appEnvName.test(name)) localVars[name] = value;
     }
     for (const [name, value] of Object.entries(process.env)) {
+      if (devVarsFile && value === vinextDotenv[name]) continue;
       if (appEnvName.test(name)) localVars[name] = value;
     }
   }
@@ -99,7 +103,8 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
               ...loadedConfig.worker.env,
               ...Object.fromEntries(Object.entries(localVars).flatMap(([name, value]) => {
                 const binding = loadedConfig.worker.env?.[name];
-                if (value === undefined || binding !== undefined || name === 'DB' || name === 'R2' || name === 'ASSETS') return [];
+                if (value === undefined || name === 'DB' || name === 'R2' || name === 'ASSETS') return [];
+                if (binding && binding.type !== 'text') return [];
                 return [[name, { type: 'text' as const, value }]];
               })),
               ...Object.fromEntries(
