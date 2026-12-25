@@ -57,15 +57,16 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
   process.env.CLOUDFLARE_DEV_REGISTRY_PATH ??= '.wrangler/registry';
 
   const { cloudflare } = await import('@cloudflare/vite-plugin');
-  let localVars: NodeJS.Dict<string> = {};
+  const localVars: NodeJS.Dict<string> = {};
   if (command === 'serve' && !isPreview) {
     for (const file of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
-      if (existsSync(file)) localVars = { ...localVars, ...parseEnv(readFileSync(file, 'utf8')) };
+      if (!existsSync(file)) continue;
+      for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
+        if (appEnvName.test(name)) localVars[name] = value;
+      }
     }
     for (const [name, value] of Object.entries(process.env)) {
-      if (appEnvName.test(name) || Object.hasOwn(localVars, name)) {
-        localVars = { ...localVars, [name]: value };
-      }
+      if (appEnvName.test(name)) localVars[name] = value;
     }
   }
 
@@ -98,7 +99,7 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
               ...loadedConfig.worker.env,
               ...Object.fromEntries(Object.entries(localVars).flatMap(([name, value]) => {
                 const binding = loadedConfig.worker.env?.[name];
-                if (value === undefined || binding?.type === 'd1' || binding?.type === 'r2') return [];
+                if (value === undefined || binding !== undefined || name === 'DB' || name === 'R2' || name === 'ASSETS') return [];
                 return [[name, { type: 'text' as const, value }]];
               })),
               ...Object.fromEntries(

@@ -12,6 +12,13 @@ const ownerId = 'upgrade-owner';
 const postId = 'upgrade-post';
 const bookmarkText = 'bookmark kept across the plugin upgrade';
 const sessionId = 'upgrade-session';
+const firstOwner = { ownerId, sessionId, postId, bookmarkText };
+const secondOwner = {
+  ownerId: 'upgrade-owner-2',
+  sessionId: 'upgrade-session-2',
+  postId: 'upgrade-post-2',
+  bookmarkText: 'bookmark belonging to the second owner',
+};
 const tokenKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const fixtureEnv = `STIMGRAPH_TOKEN_KEY=${tokenKey}
 X_CLIENT_ID=inert-upgrade-client
@@ -107,15 +114,19 @@ async function stopDev(server) {
   await new Promise((done) => server.child.once('exit', done));
 }
 
-async function assertOwnerBookmark(server, fixture) {
+async function assertOwnerBookmark(server, fixture, owner, otherOwner) {
   const response = await fetch(server.origin + '/api/agent/bookmarks', {
-    headers: { Cookie: `stim_x_session=${sessionId}` },
+    headers: { Cookie: `stim_x_session=${owner.sessionId}` },
     signal: AbortSignal.timeout(10000),
   });
   assert.equal(response.status, 200, fixture + ' app should authorize the seeded owner\n' + server.log());
   const { bookmarks } = await response.json();
-  assert.ok(Array.isArray(bookmarks) && bookmarks.some((entry) => entry.id === postId && entry.text === bookmarkText),
+  assert.ok(Array.isArray(bookmarks) && bookmarks.some((entry) => entry.id === owner.postId && entry.text === owner.bookmarkText),
     fixture + ' app should return the seeded bookmark to its owner');
+  if (otherOwner) {
+    assert.ok(!bookmarks.some((entry) => entry.id === otherOwner.postId || entry.text === otherOwner.bookmarkText),
+      fixture + ' app should exclude the other owner\'s bookmark');
+  }
 }
 
 const work = mkdtempSync(join(tmpdir(), 'stimgraph-d1-upgrade-'));
@@ -154,39 +165,65 @@ try {
   previousServer = undefined;
   const now = Date.now();
   const expiresAt = now + 86400_000;
-  const sessionData = {
-    accessToken: 'inert-upgrade-access-token',
-    expiresAt,
-    profile: { id: ownerId, username: 'upgrade_owner', name: 'Upgrade Owner' },
-  };
   const { subtle } = globalThis.crypto;
   const key = await subtle.importKey('raw', Buffer.from(tokenKey, 'base64'), 'AES-GCM', false, ['encrypt']);
-  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: Buffer.from('v2.stimgraph:x-session', 'utf8') },
-    key,
-    Buffer.from(JSON.stringify(sessionData), 'utf8'),
-  );
-  const payload = `v2.${Buffer.from(iv).toString('base64url')}.${Buffer.from(ciphertext).toString('base64url')}`;
   const seeded = new DatabaseSync(findD1(previous));
-  seeded.prepare('INSERT OR REPLACE INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, ownerId, payload, expiresAt, now, now);
-  seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ownerId, postId, 'author-1', 'author_one', 'Author One', bookmarkText, now);
+  const insertSession = seeded.prepare('INSERT OR REPLACE INTO x_sessions VALUES (?, ?, ?, ?, ?, ?)');
+  const insertBookmark = seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const owner of [firstOwner, secondOwner]) {
+    const sessionData = {
+      accessToken: 'inert-access-token-' + owner.ownerId,
+      expiresAt,
+      profile: { id: owner.ownerId, username: owner.ownerId.replaceAll('-', '_'), name: owner.ownerId },
+    };
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: Buffer.from('v2.stimgraph:x-session', 'utf8') },
+      key,
+      Buffer.from(JSON.stringify(sessionData), 'utf8'),
+    );
+    const payload = `v2.${Buffer.from(iv).toString('base64url')}.${Buffer.from(ciphertext).toString('base64url')}`;
+    insertSession.run(owner.sessionId, owner.ownerId, payload, expiresAt, now, now);
+    insertBookmark.run(owner.ownerId, owner.postId, 'author-1', 'author_one', 'Author One', owner.bookmarkText, now);
+  }
   seeded.close();
 
   previousServer = await startDev(previous, await freePort());
-  await assertOwnerBookmark(previousServer, 'previous');
+  await assertOwnerBookmark(previousServer, 'previous', firstOwner);
   await stopDev(previousServer);
   previousServer = undefined;
 
   copyTrackedSource(upgraded);
-  writeFileSync(join(upgraded, '.env.local'), fixtureEnv, { flag: 'wx' });
   symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
+  const build = spawnSync(resolve(upgraded, 'node_modules/.bin/vinext'), ['build'], {
+    cwd: upgraded,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: upgraded, TMPDIR: upgraded, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+  });
+  assert.equal(build.status, 0, 'building the upgraded fixture failed\n' + build.stdout + build.stderr);
+  const staticOutput = join(upgraded, '.cloudflare/output/v1/workers/default/assets/_next/static');
+  const assetPath = readdirSync(staticOutput, { recursive: true }).find((name) => name.endsWith('.css'));
+  assert.ok(assetPath, 'upgraded build should emit a CSS asset under /_next/static');
+  const staticDev = join(upgraded, '_next/static');
+  mkdirSync(resolve(staticDev, assetPath, '..'), { recursive: true });
+  cpSync(join(staticOutput, assetPath), join(staticDev, assetPath));
+  writeFileSync(join(upgraded, 'cloudflare.config.ts'), `export default {
+    worker: {
+      name: 'stimgraph-upgrade-fixture',
+      entrypoint: './worker.ts',
+      compatibilityDate: '2026-05-15',
+      assets: { runWorkerFirst: true },
+      env: { ASSETS: { type: 'assets' } },
+    },
+  };
+`, { flag: 'wx' });
+  writeFileSync(join(upgraded, '.env.local'), fixtureEnv + 'ASSETS=local\n', { flag: 'wx' });
   cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
   upgradedServer = await startDev(upgraded, await freePort());
   const health = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
   assert.equal(health.status, 200, 'upgraded app should serve health\n' + upgradedServer.log());
   const body = await health.json();
-  assert.equal(body.connectedAccounts, 1, 'upgraded app should still see the session stored by the previous plugin');
+  assert.equal(body.connectedAccounts, 2, 'upgraded app should still see both sessions stored by the previous plugin');
   assert.equal(existsSync(join(upgraded, '.cloudflare/state')), false, 'upgraded app should not move local state to .cloudflare/state');
   const kept = new DatabaseSync(findD1(upgraded));
   const bookmark = kept.prepare('SELECT owner_id, text FROM bookmarks WHERE post_id = ?').get(postId);
@@ -197,7 +234,8 @@ try {
   assert.equal(session?.owner_id, ownerId, 'session owner should survive the plugin upgrade');
 
   const bookmarksUrl = upgradedServer.origin + '/api/agent/bookmarks';
-  await assertOwnerBookmark(upgradedServer, 'upgraded');
+  await assertOwnerBookmark(upgradedServer, 'upgraded', firstOwner, secondOwner);
+  await assertOwnerBookmark(upgradedServer, 'upgraded', secondOwner, firstOwner);
   assert.equal(body.configured, true, 'upgraded app should read X OAuth configuration from .env.local');
 
   const anonymousResponse = await fetch(bookmarksUrl, { signal: AbortSignal.timeout(10000) });
@@ -205,7 +243,15 @@ try {
   const anonymousBody = await anonymousResponse.json();
   assert.ok(!anonymousBody.bookmarks?.some((entry) => entry.id === postId),
     'upgraded app should not return the seeded bookmark without a session');
-  console.log('D1 upgrade check passed: bookmark and owner stored by plugin 1.66.0 are still present under .wrangler/state after the upgrade');
+  const assetResponse = await fetch(upgradedServer.origin + '/_next/static/' + assetPath, {
+    headers: { 'Sec-Fetch-Dest': 'document' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(assetResponse.status, 200, 'upgraded dev server should serve the emitted asset\n' + upgradedServer.log());
+  assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
+    'upgraded dev server should serve the emitted asset as CSS');
+  console.log('D1 upgrade check passed. Both owners kept their own bookmarks and the upgraded dev server served the emitted CSS.');
 } finally {
   await stopDev(previousServer);
   await stopDev(upgradedServer);
