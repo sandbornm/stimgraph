@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isSecretEnvPath } from './tailnet-secret-paths.mjs';
 import { tmpdir } from 'node:os';
+import { parseEnv } from 'node:util';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:net';
@@ -110,10 +111,21 @@ async function startDev(directory, port, overrides = {}) {
   throw new Error('dev server did not become ready\n' + log);
 }
 
+function hasExited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function stopChild(child) {
+  if (hasExited(child)) return;
+  const exited = new Promise((done) => child.once('exit', done));
+  child.kill('SIGTERM');
+  const force = setTimeout(() => child.kill('SIGKILL'), 10000);
+  await exited;
+  clearTimeout(force);
+}
+
 async function stopDev(server) {
-  if (!server || server.child.exitCode !== null) return;
-  server.child.kill('SIGTERM');
-  await new Promise((done) => server.child.once('exit', done));
+  if (server) await stopChild(server.child);
 }
 
 async function assertOwnerBookmark(server, fixture, owner, otherOwner) {
@@ -272,10 +284,7 @@ async function checkCustomAssetRouting(routing) {
     });
     assert.equal(bindingMiss.status, 404, 'a genuinely missing static asset should return 404 through the built Worker');
   } finally {
-    if (wrangler.exitCode === null) {
-      wrangler.kill('SIGTERM');
-      await new Promise((done) => wrangler.once('exit', done));
-    }
+    await stopChild(wrangler);
   }
   writeFileSync(join(routing, 'cloudflare.config.ts'), `export default {
     worker: {
@@ -482,7 +491,7 @@ X_REDIRECT_URI=${localRedirectUri}
     'CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false should keep .env values out of the Worker');
   await stopDev(upgradedServer);
   upgradedServer = undefined;
-  const shellFixtureEnv = Object.fromEntries(fixtureEnv.trim().split('\n').map((line) => line.split('=')));
+  const shellFixtureEnv = parseEnv(fixtureEnv);
   upgradedServer = await startDev(upgraded, await freePort(), { ...noDotenv, ...shellFixtureEnv });
   const shellHealth = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
   assert.equal((await shellHealth.json()).configured, true,
@@ -490,6 +499,17 @@ X_REDIRECT_URI=${localRedirectUri}
   await assertOwnerBookmark(upgradedServer, 'upgraded with shell values only', firstOwner, secondOwner);
   await stopDev(upgradedServer);
   upgradedServer = undefined;
+
+  assert.equal(shellFixtureEnv.STIMGRAPH_TOKEN_KEY, tokenKey, 'shell fixture values should keep their base64 padding');
+  const signalChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  await new Promise((done) => signalChild.once('spawn', done));
+  const signalExited = new Promise((done) => signalChild.once('exit', done));
+  signalChild.kill('SIGKILL');
+  await signalExited;
+  await Promise.race([
+    stopChild(signalChild),
+    new Promise((_, fail) => setTimeout(() => fail(new Error('cleanup hung after a fixture exited from a signal')), 5000)),
+  ]);
 
   await checkCustomAssetRouting(join(work, 'routing'));
   console.log('D1 upgrade check passed. Owner bookmarks, local binding precedence, application JavaScript, and custom ASSETS routing verified.');
