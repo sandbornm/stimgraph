@@ -461,9 +461,16 @@ X_REDIRECT_URI=${localRedirectUri}
   rmSync(join(upgraded, '.dev.vars'));
   writeFileSync(join(upgraded, '.env.staging'),
     fixtureEnv.replace(fixtureRedirectUri, stagingEnvRedirectUri), { flag: 'wx' });
+  cpSync(join(upgraded, '.env.local'), join(previous, '.env.local'));
+  cpSync(join(upgraded, '.env.staging'), join(previous, '.env.staging'));
+  previousServer = await startDev(previous, await freePort(), { CLOUDFLARE_ENV: 'staging' });
+  await assertOAuthRedirect(previousServer, stagingEnvRedirectUri,
+    'the previous plugin with CLOUDFLARE_ENV=staging should prefer .env.staging over .env.local');
+  await stopDev(previousServer);
+  previousServer = undefined;
   upgradedServer = await startDev(upgraded, await freePort(), { CLOUDFLARE_ENV: 'staging' });
   await assertOAuthRedirect(upgradedServer, stagingEnvRedirectUri,
-    'CLOUDFLARE_ENV=staging without .dev.vars should read .env.staging');
+    'CLOUDFLARE_ENV=staging without .dev.vars should read .env.staging, as the previous plugin did');
   await assertOwnerBookmark(upgradedServer, 'upgraded with .env.staging', firstOwner, secondOwner);
   await stopDev(upgradedServer);
   upgradedServer = undefined;
