@@ -52,7 +52,7 @@ const worker = {
     }
     let assetResponse: Response | undefined;
     const assets = (env as { ASSETS?: Fetcher }).ASSETS;
-    if (assets && (request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/_next/static/')) {
+    if (typeof assets?.fetch === 'function' && (request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/_next/static/')) {
       assetResponse = await assets.fetch(request);
       if (assetResponse.status === 404) assetResponse = undefined;
     }
