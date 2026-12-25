@@ -225,6 +225,58 @@ async function checkCustomAssetRouting(routing) {
   const staticDev = join(routing, '_next/static');
   mkdirSync(resolve(staticDev, assetPath, '..'), { recursive: true });
   cpSync(join(staticOutput, assetPath), join(staticDev, assetPath));
+  const fallbackCss = readFileSync(join(staticDev, assetPath), 'utf8') + '\n/* served by the Vinext fallback */\n';
+  writeFileSync(join(staticDev, assetPath), fallbackCss);
+  const bindingCss = readFileSync(join(staticOutput, assetPath), 'utf8') + '\n/* served by the ASSETS binding */\n';
+  writeFileSync(join(staticOutput, assetPath), bindingCss);
+  writeFileSync(join(routing, 'wrangler.routing.json'), JSON.stringify({
+    name: 'stimgraph-routing-fixture',
+    main: '.cloudflare/output/v1/workers/default/bundle/index.js',
+    compatibility_date: '2026-05-15',
+    compatibility_flags: ['nodejs_compat'],
+    no_bundle: true,
+    rules: [{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }],
+    assets: {
+      directory: '.cloudflare/output/v1/workers/default/assets',
+      binding: 'ASSETS',
+      run_worker_first: true,
+    },
+  }));
+  const wranglerPort = await freePort();
+  const wrangler = spawn(resolve(routing, 'node_modules/.bin/wrangler'),
+    ['dev', '--config', 'wrangler.routing.json', '--ip', '127.0.0.1', '--port', String(wranglerPort)], {
+      cwd: routing,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: routing, TMPDIR: routing, CI: 'true', WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' },
+    });
+  let wranglerLog = '';
+  wrangler.stdout.on('data', (chunk) => { wranglerLog += chunk; });
+  wrangler.stderr.on('data', (chunk) => { wranglerLog += chunk; });
+  const wranglerOrigin = 'http://127.0.0.1:' + wranglerPort;
+  try {
+    let ready = false;
+    for (const deadline = Date.now() + 120000; Date.now() < deadline && wrangler.exitCode === null;) {
+      try {
+        if ((await fetch(wranglerOrigin + '/', { signal: AbortSignal.timeout(5000) })).status < 500) { ready = true; break; }
+      } catch {}
+      await new Promise((done) => setTimeout(done, 500));
+    }
+    assert.ok(ready, 'wrangler dev should serve the routing fixture\n' + wranglerLog);
+    const bindingResponse = await fetch(wranglerOrigin + '/_next/static/' + assetPath, {
+      headers: { 'Sec-Fetch-Dest': 'document' }, redirect: 'manual', signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(bindingResponse.status, 200, 'the built Worker should serve the asset through the ASSETS binding\n' + wranglerLog);
+    assert.equal(await bindingResponse.text(), bindingCss, 'the ASSETS binding should serve its own copy of the asset');
+    const bindingMiss = await fetch(wranglerOrigin + '/_next/static/missing-upgrade-asset.css', {
+      redirect: 'manual', signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(bindingMiss.status, 404, 'a genuinely missing static asset should return 404 through the built Worker');
+  } finally {
+    if (wrangler.exitCode === null) {
+      wrangler.kill('SIGTERM');
+      await new Promise((done) => wrangler.once('exit', done));
+    }
+  }
   writeFileSync(join(routing, 'cloudflare.config.ts'), `export default {
     worker: {
       name: 'stimgraph-routing-fixture',
@@ -260,6 +312,7 @@ async function checkCustomAssetRouting(routing) {
       'an asset missing from the custom ASSETS directory should fall back to Vinext\n' + routingServer.log());
     assert.match(fallbackResponse.headers.get('content-type') ?? '', /^text\/css\b/,
       'the Vinext fallback should serve the asset as CSS');
+    assert.equal(await fallbackResponse.text(), fallbackCss, 'the dev fallback should serve the Vinext copy of the asset');
     const missingResponse = await fetch(routingServer.origin + '/_next/static/missing-upgrade-asset.css', {
       redirect: 'manual',
       signal: AbortSignal.timeout(10000),
