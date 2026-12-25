@@ -367,6 +367,17 @@ try {
   await stopDev(upgradedServer);
   upgradedServer = undefined;
 
+  const localRedirectUri = 'http://127.0.0.1:3001/local-callback';
+  writeFileSync(join(upgraded, '.env.local'),
+    `STIMGRAPH_TOKEN_KEY=${shadowTokenKey}
+X_REDIRECT_URI=${localRedirectUri}
+`);
+  upgradedServer = await startDev(upgraded, await freePort(), { X_REDIRECT_URI: localRedirectUri });
+  await assertOAuthRedirect(upgradedServer, localRedirectUri,
+    'a shell value equal to the .env.local value should still override .dev.vars');
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+
   await checkCustomAssetRouting(join(work, 'routing'));
   console.log('D1 upgrade check passed. Owner bookmarks, local binding precedence, application JavaScript, and custom ASSETS routing verified.');
 } finally {

@@ -60,16 +60,25 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
   const localVars: NodeJS.Dict<string> = {};
   if (command === 'serve' && !isPreview) {
     const devVarsFile = [`.dev.vars.${mode}`, '.dev.vars'].find((file) => existsSync(file));
-    const vinextDotenv: NodeJS.Dict<string> = {};
-    for (const file of ['.env', `.env.${mode}`, ...(mode === 'test' ? [] : ['.env.local']), `.env.${mode}.local`]) {
-      if (existsSync(file)) Object.assign(vinextDotenv, parseEnv(readFileSync(file, 'utf8')));
+    const fileVars: NodeJS.Dict<string> = {};
+    if (devVarsFile) {
+      Object.assign(fileVars, parseEnv(readFileSync(devVarsFile, 'utf8')));
+    } else {
+      for (const file of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
+        if (existsSync(file)) Object.assign(fileVars, parseEnv(readFileSync(file, 'utf8')));
+      }
     }
-    const fileVars = devVarsFile ? parseEnv(readFileSync(devVarsFile, 'utf8')) : vinextDotenv;
     for (const [name, value] of Object.entries(fileVars)) {
       if (appEnvName.test(name)) localVars[name] = value;
     }
-    for (const [name, value] of Object.entries(process.env)) {
-      if (devVarsFile && value === vinextDotenv[name]) continue;
+    let shellEnv: NodeJS.ProcessEnv = process.env;
+    if (devVarsFile) {
+      const { unloadDotenv, loadDotenv } = await import('vinext/internal/config/dotenv');
+      unloadDotenv();
+      shellEnv = { ...process.env };
+      loadDotenv({ root: process.cwd(), mode });
+    }
+    for (const [name, value] of Object.entries(shellEnv)) {
       if (appEnvName.test(name)) localVars[name] = value;
     }
   }
