@@ -139,8 +139,8 @@ async function assertDevPageAssets(server) {
   const html = await page.text();
   const stylesheets = new Set();
   const scripts = new Set();
-  for (const [tag, element] of html.matchAll(/<(link|script)\b[^>]*>/gi)) {
-    element = element.toLowerCase();
+  for (const [tag, rawElement] of html.matchAll(/<(link|script)\b[^>]*>/gi)) {
+    const element = rawElement.toLowerCase();
     const attributes = Object.fromEntries(
       Array.from(tag.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
         ([, name, doubleQuoted, singleQuoted, unquoted]) => [
