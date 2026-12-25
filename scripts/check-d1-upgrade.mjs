@@ -468,6 +468,22 @@ X_REDIRECT_URI=${localRedirectUri}
   await stopDev(upgradedServer);
   upgradedServer = undefined;
 
+  const noDotenv = { CLOUDFLARE_ENV: 'staging', CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false' };
+  upgradedServer = await startDev(upgraded, await freePort(), noDotenv);
+  const noDotenvHealth = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
+  assert.equal((await noDotenvHealth.json()).configured, false,
+    'CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false should keep .env values out of the Worker');
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+  const shellFixtureEnv = Object.fromEntries(fixtureEnv.trim().split('\n').map((line) => line.split('=')));
+  upgradedServer = await startDev(upgraded, await freePort(), { ...noDotenv, ...shellFixtureEnv });
+  const shellHealth = await fetch(upgradedServer.origin + '/api/health', { signal: AbortSignal.timeout(10000) });
+  assert.equal((await shellHealth.json()).configured, true,
+    'explicit shell values should still configure the Worker when dotenv loading is disabled');
+  await assertOwnerBookmark(upgradedServer, 'upgraded with shell values only', firstOwner, secondOwner);
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+
   await checkCustomAssetRouting(join(work, 'routing'));
   console.log('D1 upgrade check passed. Owner bookmarks, local binding precedence, application JavaScript, and custom ASSETS routing verified.');
 } finally {
