@@ -129,6 +129,94 @@ async function assertOwnerBookmark(server, fixture, owner, otherOwner) {
   }
 }
 
+async function assertDevPageAssets(server) {
+  const page = await fetch(server.origin + '/', {
+    headers: { Cookie: `stim_x_session=${firstOwner.sessionId}`, Accept: 'text/html' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(page.status, 200, 'upgraded dev server should serve the signed-in page\n' + server.log());
+  const html = await page.text();
+  const stylesheets = new Set();
+  const scripts = new Set();
+  for (const [tag, element] of html.matchAll(/<(link|script)\b[^>]*>/g)) {
+    const attributes = Object.fromEntries(
+      Array.from(tag.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
+        ([, name, doubleQuoted, singleQuoted, unquoted]) => [
+          name.toLowerCase(), (doubleQuoted ?? singleQuoted ?? unquoted).replaceAll('&amp;', '&'),
+        ]),
+    );
+    if (attributes.rel === 'stylesheet' && attributes.href) stylesheets.add(attributes.href);
+    const script = element === 'script' ? attributes.src : attributes.href;
+    if (element !== 'script' && attributes.rel !== 'modulepreload' && attributes.as !== 'script') continue;
+    if (script && /^\/(?:_next\/static\/|@)/.test(new URL(script, server.origin).pathname)) scripts.add(script);
+  }
+  for (const [url] of html.matchAll(/\/_next\/static\/[^\s"'<>\\]+?\.css(?:\?[^\s"'<>\\]*)?/g)) {
+    stylesheets.add(url.replaceAll('&amp;', '&'));
+  }
+  assert.ok(stylesheets.size > 0, 'upgraded dev page should reference a stylesheet');
+
+  for (const { urls, dest, accept, contentType } of [
+    { urls: stylesheets, dest: 'style', accept: 'text/css,*/*;q=0.1', contentType: /^text\/css\b/i },
+    { urls: scripts, dest: 'script', accept: '*/*', contentType: /^(?:text|application)\/(?:x-)?(?:java|ecma)script\b/i },
+  ]) {
+    for (const reference of urls) {
+      const url = new URL(reference, server.origin);
+      assert.equal(url.origin, server.origin, 'dev page asset should be local: ' + reference);
+      const response = await fetch(url, {
+        headers: { Accept: accept, 'Sec-Fetch-Dest': dest },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10000),
+      });
+      assert.equal(response.status, 200, 'upgraded dev server should serve ' + reference);
+      assert.match(response.headers.get('content-type') ?? '', contentType,
+        'upgraded dev server should serve the expected content type for ' + reference);
+      assert.ok((await response.text()).trim(), 'upgraded dev asset should have a body: ' + reference);
+    }
+  }
+}
+
+async function checkCustomAssetRouting(routing) {
+  copyTrackedSource(routing);
+  symlinkSync(resolve(root, 'node_modules'), join(routing, 'node_modules'), 'dir');
+  const build = spawnSync(resolve(routing, 'node_modules/.bin/vinext'), ['build'], {
+    cwd: routing,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: routing, TMPDIR: routing, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+  });
+  assert.equal(build.status, 0, 'building the routing fixture failed\n' + build.stdout + build.stderr);
+  const staticOutput = join(routing, '.cloudflare/output/v1/workers/default/assets/_next/static');
+  const assetPath = readdirSync(staticOutput, { recursive: true }).find((name) => name.endsWith('.css'));
+  assert.ok(assetPath, 'routing build should emit a CSS asset under /_next/static');
+  const staticDev = join(routing, '_next/static');
+  mkdirSync(resolve(staticDev, assetPath, '..'), { recursive: true });
+  cpSync(join(staticOutput, assetPath), join(staticDev, assetPath));
+  writeFileSync(join(routing, 'cloudflare.config.ts'), `export default {
+    worker: {
+      name: 'stimgraph-routing-fixture',
+      entrypoint: './worker.ts',
+      compatibilityDate: '2026-05-15',
+      assets: { runWorkerFirst: true },
+      env: { ASSETS: { type: 'assets' } },
+    },
+  };
+`, { flag: 'wx' });
+  writeFileSync(join(routing, '.env.local'), fixtureEnv + 'ASSETS=local\n', { flag: 'wx' });
+  const routingServer = await startDev(routing, await freePort());
+  try {
+    const assetResponse = await fetch(routingServer.origin + '/_next/static/' + assetPath, {
+      headers: { 'Sec-Fetch-Dest': 'document' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(assetResponse.status, 200, 'custom ASSETS binding should serve the built asset\n' + routingServer.log());
+    assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
+      'custom ASSETS binding should serve the built asset as CSS');
+  } finally {
+    await stopDev(routingServer);
+  }
+}
+
 const work = mkdtempSync(join(tmpdir(), 'stimgraph-d1-upgrade-'));
 const previous = join(work, 'previous');
 const upgraded = join(work, 'upgraded');
@@ -195,28 +283,6 @@ try {
 
   copyTrackedSource(upgraded);
   symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
-  const build = spawnSync(resolve(upgraded, 'node_modules/.bin/vinext'), ['build'], {
-    cwd: upgraded,
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: upgraded, TMPDIR: upgraded, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
-  });
-  assert.equal(build.status, 0, 'building the upgraded fixture failed\n' + build.stdout + build.stderr);
-  const staticOutput = join(upgraded, '.cloudflare/output/v1/workers/default/assets/_next/static');
-  const assetPath = readdirSync(staticOutput, { recursive: true }).find((name) => name.endsWith('.css'));
-  assert.ok(assetPath, 'upgraded build should emit a CSS asset under /_next/static');
-  const staticDev = join(upgraded, '_next/static');
-  mkdirSync(resolve(staticDev, assetPath, '..'), { recursive: true });
-  cpSync(join(staticOutput, assetPath), join(staticDev, assetPath));
-  writeFileSync(join(upgraded, 'cloudflare.config.ts'), `export default {
-    worker: {
-      name: 'stimgraph-upgrade-fixture',
-      entrypoint: './worker.ts',
-      compatibilityDate: '2026-05-15',
-      assets: { runWorkerFirst: true },
-      env: { ASSETS: { type: 'assets' } },
-    },
-  };
-`, { flag: 'wx' });
   writeFileSync(join(upgraded, '.env.local'), fixtureEnv + 'ASSETS=local\n', { flag: 'wx' });
   cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
   upgradedServer = await startDev(upgraded, await freePort());
@@ -243,15 +309,11 @@ try {
   const anonymousBody = await anonymousResponse.json();
   assert.ok(!anonymousBody.bookmarks?.some((entry) => entry.id === postId),
     'upgraded app should not return the seeded bookmark without a session');
-  const assetResponse = await fetch(upgradedServer.origin + '/_next/static/' + assetPath, {
-    headers: { 'Sec-Fetch-Dest': 'document' },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(10000),
-  });
-  assert.equal(assetResponse.status, 200, 'upgraded dev server should serve the emitted asset\n' + upgradedServer.log());
-  assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
-    'upgraded dev server should serve the emitted asset as CSS');
-  console.log('D1 upgrade check passed. Both owners kept their own bookmarks and the upgraded dev server served the emitted CSS.');
+  await assertDevPageAssets(upgradedServer);
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+  await checkCustomAssetRouting(join(work, 'routing'));
+  console.log('D1 upgrade check passed. Both owners kept their own bookmarks, the stock dev page assets loaded, and the custom ASSETS binding served CSS.');
 } finally {
   await stopDev(previousServer);
   await stopDev(upgradedServer);
