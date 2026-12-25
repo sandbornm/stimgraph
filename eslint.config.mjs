@@ -6,7 +6,7 @@ import local from './eslint/no-comments.js';
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
-  globalIgnores(['.next/**', '.tailnet/**', 'out/**', 'build/**', 'next-env.d.ts']),
+  globalIgnores(['.next/**', '.cloudflare/**', '.tailnet/**', 'out/**', 'build/**', 'next-env.d.ts']),
   {
     plugins: { local },
     rules: {

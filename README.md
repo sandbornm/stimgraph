@@ -76,7 +76,7 @@ Queries read strictly from your local database—zero X reads, zero tokens, zero
 ```bash
 pnpm dev              # Local Vinext + Miniflare dev server (http://127.0.0.1:3001)
 pnpm run check        # TypeScript + ESLint (incl. no-comments rule) + unit tests
-pnpm run build        # Cloudflare Workers production bundle (dist/)
+pnpm run build        # Cloudflare Workers production bundle (.cloudflare/output/v1/)
 pnpm run build:local  # Next.js production build for always-on Mac service
 pnpm run start:local  # Serve local production build on 127.0.0.1:3001
 ```
