@@ -307,9 +307,11 @@ async function checkCustomAssetRouting(routing) {
       redirect: 'manual',
       signal: AbortSignal.timeout(10000),
     });
-    assert.equal(assetResponse.status, 200, 'custom ASSETS binding should serve the built asset\n' + routingServer.log());
+    assert.equal(assetResponse.status, 200, 'the custom dev server should serve the static asset\n' + routingServer.log());
     assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
-      'custom ASSETS binding should serve the built asset as CSS');
+      'the custom dev server should serve the static asset as CSS');
+    assert.equal(await assetResponse.text(), fallbackCss,
+      'in dev the static asset comes from the Vinext copy; the built Worker check above covers the ASSETS binding copy');
     await assertOAuthRedirect(routingServer, fixtureRedirectUri, '.env.local should override a configured text binding');
     rmSync(join(staticOutput, assetPath));
     const fallbackResponse = await fetch(routingServer.origin + '/_next/static/' + assetPath, {
