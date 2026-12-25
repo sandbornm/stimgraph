@@ -13,6 +13,11 @@ const postId = 'upgrade-post';
 const bookmarkText = 'bookmark kept across the plugin upgrade';
 const sessionId = 'upgrade-session';
 const tokenKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const fixtureEnv = `STIMGRAPH_TOKEN_KEY=${tokenKey}
+X_CLIENT_ID=inert-upgrade-client
+X_CLIENT_SECRET=inert-upgrade-client-secret
+X_REDIRECT_URI=http://127.0.0.1:3001/api/auth/x/callback
+`;
 
 async function freePort() {
   return await new Promise((done, fail) => {
@@ -31,6 +36,10 @@ function git(args, cwd = root) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   if (result.status !== 0) throw new Error('git ' + args.join(' ') + ' failed\n' + (result.stderr || ''));
   return result.stdout;
+}
+
+function hasPreviousRevision() {
+  return spawnSync('git', ['cat-file', '-e', previousRevision + '^{commit}'], { cwd: root }).status === 0;
 }
 
 function copyTrackedSource(destination, revision) {
@@ -73,7 +82,6 @@ async function startDev(directory, port) {
       TMPDIR: directory,
       CI: 'true',
       WRANGLER_SEND_METRICS: 'false',
-      STIMGRAPH_TOKEN_KEY: tokenKey,
     },
   });
   let log = '';
@@ -99,16 +107,33 @@ async function stopDev(server) {
   await new Promise((done) => server.child.once('exit', done));
 }
 
+async function assertOwnerBookmark(server, fixture) {
+  const response = await fetch(server.origin + '/api/agent/bookmarks', {
+    headers: { Cookie: `stim_x_session=${sessionId}` },
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(response.status, 200, fixture + ' app should authorize the seeded owner\n' + server.log());
+  const { bookmarks } = await response.json();
+  assert.ok(Array.isArray(bookmarks) && bookmarks.some((entry) => entry.id === postId && entry.text === bookmarkText),
+    fixture + ' app should return the seeded bookmark to its owner');
+}
+
 const work = mkdtempSync(join(tmpdir(), 'stimgraph-d1-upgrade-'));
 const previous = join(work, 'previous');
 const upgraded = join(work, 'upgraded');
 let previousServer;
 let upgradedServer;
 try {
-  if (spawnSync('git', ['cat-file', '-e', previousRevision + '^{commit}'], { cwd: root }).status !== 0) {
-    git(['fetch', 'origin', 'main']);
+  if (!hasPreviousRevision()) {
+    spawnSync('git', ['fetch', '--depth=1', 'origin', previousRevision], { cwd: root });
+    if (!hasPreviousRevision()) {
+      const shallow = git(['rev-parse', '--is-shallow-repository']).trim() === 'true';
+      spawnSync('git', ['fetch', ...(shallow ? ['--unshallow'] : []), 'origin'], { cwd: root });
+    }
+    assert.ok(hasPreviousRevision(), 'Could not fetch the pinned pre-upgrade commit ' + previousRevision + ' from origin. Ensure origin contains that commit and is reachable.');
   }
   copyTrackedSource(previous, previousRevision);
+  writeFileSync(join(previous, '.env.local'), fixtureEnv, { flag: 'wx' });
   const previousManifest = JSON.parse(readFileSync(join(previous, 'package.json'), 'utf8'));
   assert.equal(previousManifest.devDependencies['@cloudflare/vite-plugin'], '1.66.0', 'pre-upgrade revision should pin the previous Cloudflare plugin');
   const install = spawn('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], {
@@ -148,14 +173,13 @@ try {
   seeded.prepare('INSERT OR REPLACE INTO bookmarks (owner_id, post_id, author_id, author_username, author_name, text, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ownerId, postId, 'author-1', 'author_one', 'Author One', bookmarkText, now);
   seeded.close();
 
+  previousServer = await startDev(previous, await freePort());
+  await assertOwnerBookmark(previousServer, 'previous');
+  await stopDev(previousServer);
+  previousServer = undefined;
+
   copyTrackedSource(upgraded);
-  writeFileSync(join(upgraded, 'cloudflare.config.ts'), `export default {
-  worker: {
-    name: 'stimgraph',
-    compatibilityDate: '2026-12-17',
-    env: { STIMGRAPH_TOKEN_KEY: { type: 'secret' } },
-  },
-};\n`, { flag: 'wx' });
+  writeFileSync(join(upgraded, '.env.local'), fixtureEnv, { flag: 'wx' });
   symlinkSync(resolve(root, 'node_modules'), join(upgraded, 'node_modules'), 'dir');
   cpSync(join(previous, '.wrangler/state'), join(upgraded, '.wrangler/state'), { recursive: true });
   upgradedServer = await startDev(upgraded, await freePort());
@@ -173,14 +197,8 @@ try {
   assert.equal(session?.owner_id, ownerId, 'session owner should survive the plugin upgrade');
 
   const bookmarksUrl = upgradedServer.origin + '/api/agent/bookmarks';
-  const ownerResponse = await fetch(bookmarksUrl, {
-    headers: { Cookie: `stim_x_session=${sessionId}` },
-    signal: AbortSignal.timeout(10000),
-  });
-  assert.equal(ownerResponse.status, 200, 'upgraded app should authorize the seeded owner\n' + upgradedServer.log());
-  const { bookmarks } = await ownerResponse.json();
-  assert.ok(Array.isArray(bookmarks) && bookmarks.some((entry) => entry.id === postId && entry.text === bookmarkText),
-    'upgraded app should return the seeded bookmark to its owner');
+  await assertOwnerBookmark(upgradedServer, 'upgraded');
+  assert.equal(body.configured, true, 'upgraded app should read X OAuth configuration from .env.local');
 
   const anonymousResponse = await fetch(bookmarksUrl, { signal: AbortSignal.timeout(10000) });
   assert.equal(anonymousResponse.status, 401, 'upgraded app should deny bookmark reads without a session');

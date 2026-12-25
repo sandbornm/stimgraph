@@ -1,6 +1,7 @@
 import { sites } from '@openai/sites-vite-plugin';
 import tailwindcss from '@tailwindcss/postcss';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import vinext from 'vinext';
 import { defineConfig, type CSSOptions } from 'vite';
 
@@ -47,13 +48,26 @@ const localBindingConfig = {
     : [],
 };
 
-export default defineConfig(async () => {
+const appEnvName = /^(?:STIMGRAPH_.*|X_CLIENT_ID|X_CLIENT_SECRET|X_REDIRECT_URI|XAI_API_KEY|TYPESAFE_API_KEY|NEXT_PUBLIC_SITE_URL)$/;
+
+export default defineConfig(async ({ command, mode, isPreview }) => {
   process.env.WRANGLER_WRITE_LOGS ??= 'false';
   process.env.WRANGLER_LOG_PATH ??= '.wrangler/logs';
   process.env.MINIFLARE_REGISTRY_PATH ??= '.wrangler/registry';
   process.env.CLOUDFLARE_DEV_REGISTRY_PATH ??= '.wrangler/registry';
 
   const { cloudflare } = await import('@cloudflare/vite-plugin');
+  let localVars: NodeJS.Dict<string> = {};
+  if (command === 'serve' && !isPreview) {
+    for (const file of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
+      if (existsSync(file)) localVars = { ...localVars, ...parseEnv(readFileSync(file, 'utf8')) };
+    }
+    for (const [name, value] of Object.entries(process.env)) {
+      if (appEnvName.test(name) || Object.hasOwn(localVars, name)) {
+        localVars = { ...localVars, [name]: value };
+      }
+    }
+  }
 
   return {
     css: { postcss: { plugins: [tailwindcss() as VitePostcssPlugin] } },
@@ -82,6 +96,11 @@ export default defineConfig(async () => {
             ],
             env: {
               ...loadedConfig.worker.env,
+              ...Object.fromEntries(Object.entries(localVars).flatMap(([name, value]) => {
+                const binding = loadedConfig.worker.env?.[name];
+                if (value === undefined || binding?.type === 'd1' || binding?.type === 'r2') return [];
+                return [[name, { type: 'text' as const, value }]];
+              })),
               ...Object.fromEntries(
                 localBindingConfig.d1_databases.map((db) => [
                   db.binding,
