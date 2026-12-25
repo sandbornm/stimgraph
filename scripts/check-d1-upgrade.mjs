@@ -250,6 +250,21 @@ async function checkCustomAssetRouting(routing) {
     assert.match(assetResponse.headers.get('content-type') ?? '', /^text\/css\b/,
       'custom ASSETS binding should serve the built asset as CSS');
     await assertOAuthRedirect(routingServer, fixtureRedirectUri, '.env.local should override a configured text binding');
+    rmSync(join(staticOutput, assetPath));
+    const fallbackResponse = await fetch(routingServer.origin + '/_next/static/' + assetPath, {
+      headers: { 'Sec-Fetch-Dest': 'document' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(fallbackResponse.status, 200,
+      'an asset missing from the custom ASSETS directory should fall back to Vinext\n' + routingServer.log());
+    assert.match(fallbackResponse.headers.get('content-type') ?? '', /^text\/css\b/,
+      'the Vinext fallback should serve the asset as CSS');
+    const missingResponse = await fetch(routingServer.origin + '/_next/static/missing-upgrade-asset.css', {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(missingResponse.status, 404, 'a genuinely missing static asset should still return 404');
   } finally {
     await stopDev(routingServer);
   }
@@ -385,6 +400,18 @@ X_REDIRECT_URI=${localRedirectUri}
   await assertOAuthRedirect(upgradedServer, stagingRedirectUri,
     'CLOUDFLARE_ENV=staging should select .dev.vars.staging over .dev.vars');
   await assertOwnerBookmark(upgradedServer, 'upgraded with .dev.vars.staging', firstOwner, secondOwner);
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+
+  const stagingEnvRedirectUri = 'http://127.0.0.1:3001/staging-env-callback';
+  rmSync(join(upgraded, '.dev.vars.staging'));
+  rmSync(join(upgraded, '.dev.vars'));
+  writeFileSync(join(upgraded, '.env.staging'),
+    fixtureEnv.replace(fixtureRedirectUri, stagingEnvRedirectUri), { flag: 'wx' });
+  upgradedServer = await startDev(upgraded, await freePort(), { CLOUDFLARE_ENV: 'staging' });
+  await assertOAuthRedirect(upgradedServer, stagingEnvRedirectUri,
+    'CLOUDFLARE_ENV=staging without .dev.vars should read .env.staging');
+  await assertOwnerBookmark(upgradedServer, 'upgraded with .env.staging', firstOwner, secondOwner);
   await stopDev(upgradedServer);
   upgradedServer = undefined;
 

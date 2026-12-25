@@ -54,6 +54,7 @@ const worker = {
     const assets = (env as { ASSETS?: Fetcher }).ASSETS;
     if (assets && (request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/_next/static/')) {
       assetResponse = await assets.fetch(request);
+      if (assetResponse.status === 404) assetResponse = undefined;
     }
     const response = assetResponse ?? await app.fetch(request, env, ctx);
     if (tailnet) {

@@ -65,7 +65,10 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
     if (devVarsFile) {
       Object.assign(fileVars, parseEnv(readFileSync(devVarsFile, 'utf8')));
     } else {
-      for (const file of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
+      const envFiles = cloudflareEnv
+        ? ['.env', '.env.local', `.env.${cloudflareEnv}`, `.env.${cloudflareEnv}.local`]
+        : ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`];
+      for (const file of envFiles) {
         if (existsSync(file)) Object.assign(fileVars, parseEnv(readFileSync(file, 'utf8')));
       }
     }
@@ -73,7 +76,7 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
       if (appEnvName.test(name)) localVars[name] = value;
     }
     let shellEnv: NodeJS.ProcessEnv = process.env;
-    if (devVarsFile) {
+    if (devVarsFile || cloudflareEnv) {
       const { unloadDotenv, loadDotenv } = await import('vinext/internal/config/dotenv');
       unloadDotenv();
       shellEnv = { ...process.env };
