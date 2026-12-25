@@ -378,6 +378,16 @@ X_REDIRECT_URI=${localRedirectUri}
   await stopDev(upgradedServer);
   upgradedServer = undefined;
 
+  const stagingRedirectUri = 'http://127.0.0.1:3001/staging-callback';
+  writeFileSync(join(upgraded, '.dev.vars.staging'),
+    fixtureEnv.replace(fixtureRedirectUri, stagingRedirectUri) + 'ASSETS=local\n', { flag: 'wx' });
+  upgradedServer = await startDev(upgraded, await freePort(), { CLOUDFLARE_ENV: 'staging' });
+  await assertOAuthRedirect(upgradedServer, stagingRedirectUri,
+    'CLOUDFLARE_ENV=staging should select .dev.vars.staging over .dev.vars');
+  await assertOwnerBookmark(upgradedServer, 'upgraded with .dev.vars.staging', firstOwner, secondOwner);
+  await stopDev(upgradedServer);
+  upgradedServer = undefined;
+
   await checkCustomAssetRouting(join(work, 'routing'));
   console.log('D1 upgrade check passed. Owner bookmarks, local binding precedence, application JavaScript, and custom ASSETS routing verified.');
 } finally {

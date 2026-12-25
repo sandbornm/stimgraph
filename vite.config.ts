@@ -59,7 +59,8 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
   const localVars: NodeJS.Dict<string> = {};
   if (command === 'serve' && !isPreview) {
-    const devVarsFile = [`.dev.vars.${mode}`, '.dev.vars'].find((file) => existsSync(file));
+    const cloudflareEnv = process.env.CLOUDFLARE_ENV;
+    const devVarsFile = [...(cloudflareEnv ? [`.dev.vars.${cloudflareEnv}`] : []), '.dev.vars'].find((file) => existsSync(file));
     const fileVars: NodeJS.Dict<string> = {};
     if (devVarsFile) {
       Object.assign(fileVars, parseEnv(readFileSync(devVarsFile, 'utf8')));
