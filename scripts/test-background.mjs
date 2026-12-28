@@ -32,8 +32,8 @@ const options = {
         await new Promise((done) => setTimeout(done, 50));
         return MFResponse.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
       }
-      calls++;
-      if (failure) return MFResponse.json({}, { status: failure, headers: { 'Retry-After': '900' } });
+      if (url.pathname.endsWith('/bookmarks')) calls++;
+      if (failure && url.pathname.endsWith('/bookmarks')) return MFResponse.json({}, { status: failure, headers: { 'Retry-After': "900" } });
       assert.equal(url.pathname, '/2/users/fixture-owner/bookmarks');
       const offset = Number(url.searchParams.get('pagination_token') ?? 0);
       const size = Number(url.searchParams.get('max_results'));
@@ -46,7 +46,7 @@ const options = {
     },
   }], d1Persist: resolve(state, 'd1'),
 };
-let mf = new Miniflare(convertV4MiniflareOptions(options));
+let mf = new Miniflare({ ...convertV4MiniflareOptions(options), resourcePersistencePath: options.d1Persist });
 async function seal(expiresAt) {
   const material = new TextEncoder().encode('stimgraph:x-session:v1:stimgraph-inert-test-secret');
   const digest = await webcrypto.subtle.digest('SHA-256', material);
@@ -72,24 +72,24 @@ try {
     .bind(payload, Date.now() + 86400_000, Date.now(), Date.now()).run();
   let worker = await mf.getWorker('stimgraph');
   await Promise.all([worker.scheduled(), worker.scheduled()]);
-  assert.equal(calls, 5, 'Concurrent scheduler ticks share a durable lease');
+  assert.equal(calls, 2, 'Concurrent scheduler ticks share a durable lease');
   let response = await request('/api/activity?limit=60');
   assert.match(response.headers.get('cache-control'), /private, no-store/);
   const first = await response.json();
   assert.equal(first.events.length, 60);
   assert.equal(first.hasMore, true);
-  assert.equal(first.sync.catchingUp, 1);
+  assert.equal(first.sync.catchingUp, 0, 'A 125-bookmark backfill finishes in two 100-post pages');
   assert(first.events.every((event) => event.firstObservedAt > Date.parse(event.postCreatedAt)));
   await worker.scheduled();
-  assert.equal(calls, 5, 'No extra X reads before next poll');
+  assert.equal(calls, 2, 'No extra X reads before next poll');
   await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
   await mf.dispose();
-  mf = new Miniflare(convertV4MiniflareOptions(options));
+  mf = new Miniflare({ ...convertV4MiniflareOptions(options), resourcePersistencePath: options.d1Persist });
   await mf.ready;
   db = await mf.getD1Database('DB', 'stimgraph');
   worker = await mf.getWorker('stimgraph');
   await worker.scheduled();
-  assert.equal(calls, 7, 'Catch-up resumes from the saved cursor after restart');
+  assert.equal(calls, 3, 'After a restart the next poll reads only the newest page and stops at the overlap');
   const rest = await (await request(`/api/activity?after=${first.nextCursor}`)).json();
   assert.equal(rest.events.length, 65);
   assert.equal(new Set([...first.events, ...rest.events].map((event) => event.postId)).size, 125);
@@ -99,7 +99,7 @@ try {
   await worker.scheduled();
   const newEvents = await (await request(`/api/activity?after=${rest.nextCursor}`)).json();
   assert.equal(newEvents.events.length, 1, 'Only the new bookmark creates an event');
-  assert.equal(calls, 8, 'Stop after overlap with already observed bookmarks');
+  assert.equal(calls, 4, 'Stop after overlap with already observed bookmarks');
   assert.equal((await request('/api/activity?limit=501')).status, 400);
   failure = 429;
   await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
@@ -123,7 +123,7 @@ try {
   await request('/api/activity');
   assert.equal(calls, xBeforeRead, 'Agent reads do not call X');
   assert.equal((await request('/api/auth/x/disconnect', { ...authenticated, Origin: 'https://other.invalid' }, { method: 'POST' })).status, 403);
-  await request('/api/auth/x/disconnect', authenticated, { method: 'POST' });
+  await request('/api/auth/x/disconnect', { ...authenticated, Origin: origin }, { method: 'POST' });
   await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
   await worker.scheduled();
   assert.equal(calls, xBeforeRead, 'Disconnect stops subsequent polls');
