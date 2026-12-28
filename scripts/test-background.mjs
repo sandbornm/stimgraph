@@ -14,6 +14,8 @@ let tokenCalls = 0;
 let failure = 0;
 let count = 125;
 let tokenFailure = false;
+let failAtToken = null;
+const bookmarkTokens = [];
 const requestHeaders = { 'Tailscale-User-Login': login };
 const options = {
   host: '127.0.0.1', port: 0, log: new Log(LogLevel.ERROR),
@@ -26,6 +28,7 @@ const options = {
     outboundService: async (request) => {
       const url = new URL(request.url);
       assert.equal(url.hostname, 'api.x.com', 'Unexpected network destination');
+      if (url.pathname === '/2/oauth2/revoke') return MFResponse.json({ revoked: true });
       if (url.pathname === '/2/oauth2/token') {
         tokenCalls++;
         if (tokenFailure) return MFResponse.json({ error: 'server_error' }, { status: 503 });
@@ -33,6 +36,10 @@ const options = {
         return MFResponse.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
       }
       if (url.pathname.endsWith('/bookmarks')) calls++;
+      if (url.pathname.endsWith('/bookmarks')) bookmarkTokens.push(url.searchParams.get('pagination_token'));
+      if (failAtToken !== null && url.pathname.endsWith('/bookmarks') && url.searchParams.get('pagination_token') === failAtToken) {
+        return MFResponse.json({}, { status: 503 });
+      }
       if (failure && url.pathname.endsWith('/bookmarks')) return MFResponse.json({}, { status: failure, headers: { 'Retry-After': '900' } });
       assert.equal(url.pathname, '/2/users/fixture-owner/bookmarks');
       const offset = Number(url.searchParams.get('pagination_token') ?? 0);
@@ -123,11 +130,45 @@ try {
   await request('/api/activity');
   assert.equal(calls, xBeforeRead, 'Agent reads do not call X');
   assert.equal((await request('/api/auth/x/disconnect', { ...authenticated, Origin: 'https://other.invalid' }, { method: 'POST' })).status, 403);
-  await request('/api/auth/x/disconnect', { ...authenticated, Origin: origin }, { method: 'POST' });
+  const disconnected = await request('/api/auth/x/disconnect', { ...authenticated, Origin: origin }, { method: 'POST' });
+  assert.equal(disconnected.status, 200);
+  assert.deepEqual(await disconnected.json().then(({ revoked, revocationPending }) => [revoked, revocationPending]), [true, false],
+    'disconnect should confirm X token revocation');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM x_sessions').first()).n, 0, 'disconnect should delete the session row');
   await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
   await worker.scheduled();
   assert.equal(calls, xBeforeRead, 'Disconnect stops subsequent polls');
   assert.equal((await request('/')).status, 200);
+
+  await mf.dispose();
+  const cursorState = mkdtempSync(resolve(tmpdir(), 'stimgraph-background-cursor-'));
+  count = 350;
+  calls = 0;
+  bookmarkTokens.length = 0;
+  failAtToken = '100';
+  mf = new Miniflare({ ...convertV4MiniflareOptions({ ...options, d1Persist: resolve(cursorState, 'd1') }), resourcePersistencePath: resolve(cursorState, 'd1') });
+  await mf.ready;
+  assert.equal((await mf.dispatchFetch(origin + '/api/health', { headers: requestHeaders })).status, 200);
+  db = await mf.getD1Database('DB', 'stimgraph');
+  await db.prepare('INSERT INTO x_sessions(id, owner_id, payload, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('cursor-session', 'fixture-owner', await seal(Date.now() + 3600_000), Date.now() + 86400_000, Date.now(), Date.now()).run();
+  worker = await mf.getWorker('stimgraph');
+  await worker.scheduled();
+  const paused = await db.prepare('SELECT continuation, backfill_completed_at FROM bookmark_sync_state').first();
+  assert.equal(paused.continuation, '100', 'a failed backfill page should save the pagination cursor');
+  assert.equal(paused.backfill_completed_at, null);
+  await mf.dispose();
+  mf = new Miniflare({ ...convertV4MiniflareOptions({ ...options, d1Persist: resolve(cursorState, 'd1') }), resourcePersistencePath: resolve(cursorState, 'd1') });
+  await mf.ready;
+  db = await mf.getD1Database('DB', 'stimgraph');
+  worker = await mf.getWorker('stimgraph');
+  failAtToken = null;
+  bookmarkTokens.length = 0;
+  await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
+  await worker.scheduled();
+  assert.equal(bookmarkTokens[0], '100', 'after a restart the backfill should resume from the saved continuation');
+  assert.equal((await db.prepare('SELECT continuation FROM bookmark_sync_state').first()).continuation, null);
+  assert.equal((await (await request('/api/activity?limit=500')).json()).events.length, 350);
   console.log('Background integration passed: access control, durable pagination, restart, deduplication, rate limits, refresh rotation, private agent feed, disconnect, and production page. No live X calls.');
 } finally {
   await mf.dispose();
