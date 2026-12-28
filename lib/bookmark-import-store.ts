@@ -51,6 +51,7 @@ export const BOOKMARK_IMPORT_COLUMNS = [
   { name: 'bookmarked_at', ddl: 'ALTER TABLE bookmarks ADD COLUMN bookmarked_at INTEGER' },
   { name: 'text_imported', ddl: 'ALTER TABLE bookmarks ADD COLUMN text_imported INTEGER' },
   { name: 'entities_imported', ddl: 'ALTER TABLE bookmarks ADD COLUMN entities_imported INTEGER' },
+  { name: 'ambiguous_attempts', ddl: 'ALTER TABLE import_pending ADD COLUMN ambiguous_attempts INTEGER NOT NULL DEFAULT 0' },
 ] as const;
 
 const BACKFILL_FIRST_SEEN_SQL = `UPDATE bookmarks SET first_seen_at = COALESCE(
@@ -90,6 +91,17 @@ function missingEntityEntries(from: string, to: string, kind: string, field: str
 const ENTITY_LISTS = Object.entries(ENTITY_KEYS);
 const STORED_ONLY_ENTITIES = ENTITY_LISTS.map(([kind, field]) =>
   missingEntityEntries('bookmarks.entities_json', 'excluded.entities_json', kind, field));
+const RETAINED_ENTITY_FIELDS = ENTITY_LISTS.map(([kind, field]) => {
+  const key = (alias: string) => kind === 'urls'
+    ? `COALESCE(NULLIF(json_extract($A.value, '$.expanded_url'), ''), json_extract($A.value, '$.url'))`.replaceAll('$A', alias)
+    : `json_extract($A.value, '$.$F')`.replace('$A', alias).replace('$F', field);
+  return `EXISTS (SELECT 1 FROM json_each(excluded.entities_json, '$.$K') entry,
+      json_each(bookmarks.entities_json, '$.$K') stored, json_each(stored.value) kept
+    WHERE entry.type = 'object' AND stored.type = 'object' AND @LEFT@ = @RIGHT@
+      AND json_type(entry.value, '$.' || kept.key) IS NULL)`.replaceAll('$K', kind).replace('@LEFT@', key('stored')).replace('@RIGHT@', key('entry'));
+});
+const HAS_RETAINED_ENTITY_FIELDS = `(${RETAINED_ENTITY_FIELDS.join(' OR ')})`;
+
 const HAS_STORED_ONLY_ENTITIES = `(${STORED_ONLY_ENTITIES.map((sql) => `EXISTS (${sql})`).join(' OR ')})`;
 
 function mergedEntityEntries(kind: string, field: string) {
@@ -113,7 +125,8 @@ function updateEntities(sync = false) {
       (SELECT json_group_object(kind, json(entries)) FROM (${patches.join(' UNION ALL ')}))))`;
   return `entities_json = CASE WHEN ${ENTITIES_IMPORTED} THEN ${merged}
         WHEN ${replace} THEN excluded.entities_json ELSE bookmarks.entities_json END,
-      entities_imported = CASE WHEN ${ENTITIES_IMPORTED} AND ${HAS_STORED_ONLY_ENTITIES} THEN 1
+      entities_imported = CASE WHEN ${ENTITIES_IMPORTED} AND (${HAS_STORED_ONLY_ENTITIES}
+          OR ${HAS_RETAINED_ENTITY_FIELDS}) THEN 1
         WHEN ${ENTITIES_IMPORTED} OR ${replace} THEN excluded.entities_imported ELSE bookmarks.entities_imported END`;
 }
 const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('bookmarks.author_id')}
@@ -414,8 +427,9 @@ export async function resolvePendingHydration(d1: D1Database, input: {
       last_error = 'not returned by X', updated_at = ? WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
   }
   for (const postId of input.ambiguous ?? []) {
-    statements.push(d1.prepare(`UPDATE import_pending SET attempts = attempts + 1, last_error = 'no result from X',
-      status = CASE WHEN attempts + 1 >= ${MAX_AMBIGUOUS_ATTEMPTS} THEN 'unavailable' ELSE status END, updated_at = ?
+    statements.push(d1.prepare(`UPDATE import_pending SET attempts = attempts + 1, ambiguous_attempts = ambiguous_attempts + 1,
+      last_error = 'no result from X',
+      status = CASE WHEN ambiguous_attempts + 1 >= ${MAX_AMBIGUOUS_ATTEMPTS} THEN 'unavailable' ELSE status END, updated_at = ?
       WHERE owner_id = ? AND post_id = ?`).bind(input.now, input.ownerId, postId));
   }
   for (const postId of input.deferred ?? []) {

@@ -238,4 +238,19 @@ describe('runImport', () => {
     }
     assert.deepEqual(await listPendingHydration(d1, 'rotate', 10), ['896003']);
   });
+
+  it('does not count retry-later responses toward the ambiguous omission limit', async () => {
+    const ownerId = 'mixed';
+    const postId = '897001';
+    await live(ownerId);
+    const input = { ...base, ownerId, rows: [], idsOnly: [postId], queue: queued([postId]) };
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await runImport(d1, { ...input, hydratedRows: [], deferredIds: [postId] });
+    }
+    await runImport(d1, { ...input, hydratedRows: [], ambiguousIds: [postId] });
+    const pending = await d1.prepare('SELECT status, ambiguous_attempts FROM import_pending WHERE owner_id = ? AND post_id = ?')
+      .bind(ownerId, postId).first();
+    assert.deepEqual({ ...pending }, { status: 'pending', ambiguous_attempts: 1 });
+    assert.deepEqual(await listPendingHydration(d1, ownerId, 10), [postId]);
+  });
 });

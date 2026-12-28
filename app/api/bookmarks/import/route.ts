@@ -13,7 +13,7 @@ import { readTextWithinLimit } from '@/lib/read-limited-body';
 import { resolveOwnerId } from '@/lib/owner-request';
 import { getActiveXSession, withRenewedSession } from '@/lib/x-auth-server';
 import { XRequestError } from '@/lib/x-errors';
-import { hydratePosts, type HydrationResult } from '@/lib/x-posts';
+import { FALLBACK_RETRY_COOLDOWN_MS, hydratePosts, type HydrationResult } from '@/lib/x-posts';
 
 export const dynamic = 'force-dynamic';
 
@@ -69,9 +69,13 @@ export async function POST(request: NextRequest) {
   const wantsHydration = hydrateMode !== 'off' && !preflight.error && preflight.previous?.status !== 'complete';
   const coolingDownAtStart = wantsHydration && await hydrationCoolingDown(ownerId);
   let sessionError: string | undefined;
+  let sessionRetryAt = 0;
   const active = wantsHydration && !coolingDownAtStart
     ? await getActiveXSession(request).catch((error: unknown) => {
       sessionError = error instanceof XRequestError ? `x_session_${error.status}` : 'x_session_error';
+      if (error instanceof XRequestError && (error.status === 429 || error.status >= 500)) {
+        sessionRetryAt = error.retryAt > Date.now() ? error.retryAt : Date.now() + FALLBACK_RETRY_COOLDOWN_MS;
+      }
       return null;
     }) : null;
   const session = active && active.session.profile.id === ownerId ? active.session : null;
@@ -96,6 +100,7 @@ export async function POST(request: NextRequest) {
     const hydration: HydrationResult = attempt.length && session
       ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
       : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [], error: coolingDown ? 'x_retry_cooldown' : sessionError };
+    if (sessionRetryAt) await storeHydrationCooldown(ownerId, sessionRetryAt);
     if (hydration.retryAt) await storeHydrationCooldown(ownerId, hydration.retryAt);
     const rowTimes = new Map(parsed.rows.map((row) => [row.postId, row.bookmarkedAt]));
     const result = await runBookmarkImport({

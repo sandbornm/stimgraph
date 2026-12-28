@@ -374,6 +374,9 @@ describe('bookmark import storage', () => {
     const saved = JSON.parse(String((await stored(ownerId, '40'))?.entities_json));
     assert.equal(saved.urls[0].unwound_url, 'https://example.com/final');
     assert.equal(saved.urls[0].url, 'https://t.co/a');
+    await d1.batch(syncUpsertStatements(d1, ownerId, row('40', { source: 'x_api', entities: { urls: [{ expanded_url: 'https://example.com/a', url: 'https://t.co/a' }] } }), NOW + 2));
+    const again = JSON.parse(String((await stored(ownerId, '40'))?.entities_json));
+    assert.equal(again.urls[0].unwound_url, 'https://example.com/final');
   });
 
   it('fills a missing author username when a later capture of the same author supplies it', async () => {

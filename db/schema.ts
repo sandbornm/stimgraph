@@ -249,6 +249,7 @@ export const importPending = sqliteTable('import_pending', {
   postId: text('post_id').notNull(),
   status: text('status').notNull().default('pending'),
   attempts: integer('attempts').notNull().default(0),
+  ambiguousAttempts: integer('ambiguous_attempts').notNull().default(0),
   lastError: text('last_error'),
   bookmarkedAt: integer('bookmarked_at'),
   runId: text('run_id').notNull(),
