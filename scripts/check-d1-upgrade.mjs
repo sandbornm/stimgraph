@@ -100,7 +100,7 @@ async function startDev(directory, port, overrides = {}) {
   const origin = 'http://127.0.0.1:' + port;
   const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
+    if (hasExited(child)) break;
     try {
       const response = await fetch(origin + '/api/health', { signal: AbortSignal.timeout(5000) });
       if (response.status === 200) return { child, origin, log: () => log };
@@ -267,7 +267,7 @@ async function checkCustomAssetRouting(routing) {
   const wranglerOrigin = 'http://127.0.0.1:' + wranglerPort;
   try {
     let ready = false;
-    for (const deadline = Date.now() + 120000; Date.now() < deadline && wrangler.exitCode === null;) {
+    for (const deadline = Date.now() + 120000; Date.now() < deadline && !hasExited(wrangler);) {
       try {
         if ((await fetch(wranglerOrigin + '/', { signal: AbortSignal.timeout(5000) })).status < 500) { ready = true; break; }
       } catch {}
