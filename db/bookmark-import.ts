@@ -1,3 +1,5 @@
+import type { ImportRow } from '@/lib/manual-import';
+import { applyImportRows, resolvePendingHydration } from '@/lib/bookmark-import-store';
 import { getD1 } from './index';
 import { ensureSchema } from './storage';
 import { existingSources, listImportRuns, readBookmarkCoverage, selectHydrationIds } from '@/lib/bookmark-import-store';
@@ -51,4 +53,12 @@ export type { BookmarkImportInput } from '@/lib/bookmark-import-run';
 export async function runBookmarkImport(input: BookmarkImportInput) {
   await ensureSchema();
   return runImport(getD1(), input);
+}
+
+export async function storeHydratedBatch(ownerId: string, runId: string, rows: ImportRow[]) {
+  if (!rows.length) return;
+  await ensureSchema();
+  const d1 = getD1();
+  await applyImportRows(d1, { ownerId, runId, rows, now: Date.now(), trackCursor: false });
+  await resolvePendingHydration(d1, { ownerId, hydrated: rows.map((row) => row.postId), unavailable: [], now: Date.now() });
 }

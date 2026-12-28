@@ -98,7 +98,7 @@ const RETAINED_ENTITY_FIELDS = ENTITY_LISTS.map(([kind, field]) => {
   return `EXISTS (SELECT 1 FROM json_each(excluded.entities_json, '$.$K') entry,
       json_each(bookmarks.entities_json, '$.$K') stored, json_each(stored.value) kept
     WHERE entry.type = 'object' AND stored.type = 'object' AND @LEFT@ = @RIGHT@
-      AND json_type(entry.value, '$.' || kept.key) IS NULL)`.replaceAll('$K', kind).replace('@LEFT@', key('stored')).replace('@RIGHT@', key('entry'));
+      AND (json_type(entry.value, '$.' || kept.key) IS NULL OR json_type(entry.value, '$.' || kept.key) = 'null'))`.replaceAll('$K', kind).replace('@LEFT@', key('stored')).replace('@RIGHT@', key('entry'));
 });
 const HAS_RETAINED_ENTITY_FIELDS = `(${RETAINED_ENTITY_FIELDS.join(' OR ')})`;
 
@@ -110,7 +110,7 @@ function mergedEntityEntries(kind: string, field: string) {
     : `json_extract(${alias}.value, '$.${field}')`;
   const match = `(SELECT stored.value FROM json_each(bookmarks.entities_json, '$.${kind}') stored
       WHERE stored.type = 'object' AND ${key('stored')} = ${key('entry')} LIMIT 1)`;
-  return `SELECT CASE WHEN ${match} IS NULL THEN entry.value ELSE json_patch(${match}, entry.value) END AS value
+  return `SELECT CASE WHEN ${match} IS NULL THEN entry.value ELSE json_patch(${match}, (WITH RECURSIVE cleaned(doc, n) AS (SELECT entry.value, 0 UNION ALL SELECT json_remove(doc, '$.' || (SELECT key FROM json_each(cleaned.doc) WHERE type = 'null' LIMIT 1)), n + 1 FROM cleaned WHERE EXISTS (SELECT 1 FROM json_each(cleaned.doc) WHERE type = 'null') AND n < 50) SELECT doc FROM cleaned ORDER BY n DESC LIMIT 1)) END AS value
     FROM json_each(excluded.entities_json, '$.${kind}') entry WHERE entry.type = 'object'`;
 }
 
@@ -263,8 +263,8 @@ function unionEntities(stored: Record<string, unknown>, incoming: Record<string,
 }
 
 async function fillApiRow(d1: D1Database, ownerId: string, row: ImportRow) {
-  const stored = await d1.prepare("SELECT text, entities_json, metrics_json FROM bookmarks WHERE owner_id = ? AND post_id = ? AND source = 'x_api'")
-    .bind(ownerId, row.postId).first<{ text: string; entities_json: string; metrics_json: string }>();
+  const stored = await d1.prepare("SELECT text, entities_json, metrics_json, author_id, author_username, author_name FROM bookmarks WHERE owner_id = ? AND post_id = ? AND source = 'x_api'")
+    .bind(ownerId, row.postId).first<{ text: string; entities_json: string; metrics_json: string; author_id: string; author_username: string; author_name: string }>();
   if (!stored) return null;
   const incoming = row.text.trim();
   const prefix = stored.text.trim();
@@ -274,14 +274,20 @@ async function fillApiRow(d1: D1Database, ownerId: string, row: ImportRow) {
   const entities = unionEntities(JSON.parse(stored.entities_json), row.entities);
   const metrics = Object.keys(row.metrics).length && !Object.keys(JSON.parse(stored.metrics_json)).length
     ? JSON.stringify(row.metrics) : null;
-  if (text === null && entities === null && metrics === null) return null;
+  const sameAuthor = stored.author_id === row.authorId;
+  const username = sameAuthor && ['', 'unknown'].includes(stored.author_username.trim()) && !['', 'unknown'].includes(row.authorUsername.trim())
+    ? row.authorUsername : null;
+  const name = sameAuthor && ['', 'Unknown author'].includes(stored.author_name.trim()) && !['', 'Unknown author'].includes(row.authorName.trim())
+    ? row.authorName : null;
+  if (text === null && entities === null && metrics === null && username === null && name === null) return null;
   return d1.prepare(`UPDATE bookmarks SET text = COALESCE(?, text),
     text_imported = CASE WHEN ? THEN 1 ELSE text_imported END,
     entities_json = COALESCE(?, entities_json),
     entities_imported = CASE WHEN ? THEN 1 ELSE entities_imported END,
-    metrics_json = COALESCE(?, metrics_json), bookmarked_at = COALESCE(bookmarked_at, ?)
+    metrics_json = COALESCE(?, metrics_json), author_username = COALESCE(?, author_username),
+    author_name = COALESCE(?, author_name), bookmarked_at = COALESCE(bookmarked_at, ?)
     WHERE owner_id = ? AND post_id = ? AND source = 'x_api'`)
-    .bind(text, Number(text !== null), entities, Number(entities !== null), metrics, row.bookmarkedAt ?? null, ownerId, row.postId);
+    .bind(text, Number(text !== null), entities, Number(entities !== null), metrics, username, name, row.bookmarkedAt ?? null, ownerId, row.postId);
 }
 
 async function improvesStored(d1: D1Database, ownerId: string, row: ImportRow) {

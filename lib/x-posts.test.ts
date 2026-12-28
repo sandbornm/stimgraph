@@ -112,4 +112,18 @@ describe('hydratePosts', () => {
     assert.deepEqual(result.remaining, ['1']);
     assert.deepEqual(result.rows, []);
   });
+
+  it('keeps earlier batches when a later success body has malformed errors', async () => {
+    let calls = 0;
+    const fetchImpl = (async (input: URL) => {
+      calls += 1;
+      if (calls === 2) return Response.json({ errors: {} });
+      return Response.json(payload(new URL(String(input)).searchParams.get('ids')!.split(',')));
+    }) as unknown as typeof fetch;
+    const ids = Array.from({ length: 150 }, (_, index) => String(9100 + index));
+    const result = await hydratePosts({ accessToken: 'token', postIds: ids, fetchImpl });
+    assert.equal(result.rows.length, 100);
+    assert.equal(result.error, 'network_error');
+    assert.deepEqual(result.remaining, ids.slice(100));
+  });
 });

@@ -377,6 +377,9 @@ describe('bookmark import storage', () => {
     await d1.batch(syncUpsertStatements(d1, ownerId, row('40', { source: 'x_api', entities: { urls: [{ expanded_url: 'https://example.com/a', url: 'https://t.co/a' }] } }), NOW + 2));
     const again = JSON.parse(String((await stored(ownerId, '40'))?.entities_json));
     assert.equal(again.urls[0].unwound_url, 'https://example.com/final');
+    await d1.batch(syncUpsertStatements(d1, ownerId, row('40', { source: 'x_api', entities: { urls: [{ expanded_url: 'https://example.com/a', unwound_url: null }] } }), NOW + 3));
+    const nulled = JSON.parse(String((await stored(ownerId, '40'))?.entities_json));
+    assert.equal(nulled.urls[0].unwound_url, 'https://example.com/final');
   });
 
   it('fills a missing author username when a later capture of the same author supplies it', async () => {
@@ -405,5 +408,15 @@ describe('bookmark import storage', () => {
     await run('lower-first', 'lower-first-2', [thin]);
     const other = await stored('lower-first', '51');
     assert.deepEqual([other?.text, other?.author_id, other?.source], [archive.text, '42', 'capture']);
+  });
+
+  it('fills a missing API author username from a later capture with the same author id', async () => {
+    await live('api-author');
+    const api = row('71', { source: 'x_api', authorId: '55', authorUsername: 'unknown', authorName: 'Unknown author' });
+    await run('api-author', 'api-author-1', [api]);
+    const capture = row('71', { source: 'capture', authorId: '55', authorUsername: 'ada', authorName: 'Ada' });
+    assert.equal((await run('api-author', 'api-author-2', [capture])).upgraded, 1);
+    const saved = await stored('api-author', '71');
+    assert.deepEqual([saved?.author_username, saved?.author_name, saved?.source], ['ada', 'Ada', 'x_api']);
   });
 });

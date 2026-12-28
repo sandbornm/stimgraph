@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { checkUploadResume, filterNonApiIds, hydrationCoolingDown, loadHydrationIds, loadImportOverview, runBookmarkImport, storeHydrationCooldown } from '@/db/bookmark-import';
+import { checkUploadResume, filterNonApiIds, hydrationCoolingDown, loadHydrationIds, loadImportOverview, runBookmarkImport, storeHydratedBatch, storeHydrationCooldown } from '@/db/bookmark-import';
 import { withLiveOwner } from '@/lib/live-owner-bind';
 import {
   MAX_IMPORT_BYTES,
@@ -97,19 +97,40 @@ export async function POST(request: NextRequest) {
     const candidates = session && !completed ? await loadHydrationIds(ownerId, fromPayload, MAX_HYDRATE_PER_REQUEST, requestedAt) : [];
     const coolingDown = !completed && (coolingDownAtStart || (candidates.length > 0 && await hydrationCoolingDown(ownerId)));
     const attempt = coolingDown ? [] : candidates;
-    const hydration: HydrationResult = attempt.length && session
-      ? await hydratePosts({ accessToken: session.accessToken, postIds: attempt })
-      : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [], error: coolingDown ? 'x_retry_cooldown' : sessionError };
-    if (sessionRetryAt) await storeHydrationCooldown(ownerId, sessionRetryAt);
-    if (hydration.retryAt) await storeHydrationCooldown(ownerId, hydration.retryAt);
     const rowTimes = new Map(parsed.rows.map((row) => [row.postId, row.bookmarkedAt]));
-    const result = await runBookmarkImport({
+    const queue = fromPayload.map((postId) => ({ postId, bookmarkedAt: rowTimes.get(postId) ?? parsed.idTimes[postId] }));
+    const importBase = {
       ...resume,
       format: parsed.format,
       label: cleanLabel(params.get('label')),
-      hydratedRows: hydration.rows,
       skipped: parsed.skipped,
-      queue: fromPayload.map((postId) => ({ postId, bookmarkedAt: rowTimes.get(postId) ?? parsed.idTimes[postId] })),
+      queue,
+    };
+    const willHydrate = Boolean(attempt.length && session);
+    const saved = willHydrate ? await runBookmarkImport({
+      ...importBase,
+      hydratedRows: [],
+      unavailableIds: [],
+      ambiguousIds: [],
+      deferredIds: [],
+      keepOpen: true,
+    }) : null;
+    if (saved && saved.status === 'failed') {
+      return NextResponse.json({ error: 'The import could not be saved.' }, { status: 500, headers });
+    }
+    const hydration: HydrationResult = willHydrate && session
+      ? await hydratePosts({
+        accessToken: session.accessToken,
+        postIds: attempt,
+        onBatch: saved ? (rows) => storeHydratedBatch(ownerId, saved.runId, rows) : undefined,
+      })
+      : { rows: [], missing: [], deferred: [], ambiguous: [], remaining: [], error: coolingDown ? 'x_retry_cooldown' : sessionError };
+    if (sessionRetryAt) await storeHydrationCooldown(ownerId, sessionRetryAt);
+    if (hydration.retryAt) await storeHydrationCooldown(ownerId, hydration.retryAt);
+    const result = await runBookmarkImport({
+      ...importBase,
+      resumeRunId: saved?.runId ?? importBase.resumeRunId,
+      hydratedRows: hydration.rows,
       unavailableIds: hydration.missing,
       ambiguousIds: hydration.ambiguous,
       deferredIds: hydration.deferred,

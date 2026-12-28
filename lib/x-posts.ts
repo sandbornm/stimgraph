@@ -19,10 +19,12 @@ export async function hydratePosts({
   accessToken,
   postIds,
   fetchImpl = fetch,
+  onBatch,
 }: {
   accessToken: string;
   postIds: string[];
   fetchImpl?: typeof fetch;
+  onBatch?: (rows: ImportRow[]) => Promise<void>;
 }): Promise<HydrationResult> {
   const rows: ImportRow[] = [];
   const missing: string[] = [];
@@ -36,6 +38,10 @@ export async function hydratePosts({
     url.searchParams.set('expansions', 'author_id');
     url.searchParams.set('user.fields', 'id,name,username,profile_image_url');
     let payload: XPostsResponse;
+    let mapped: ImportRow[];
+    const missingBefore = missing.length;
+    const deferredBefore = deferred.length;
+    const ambiguousBefore = ambiguous.length;
     try {
       const response = await fetchImpl(url, {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -49,17 +55,8 @@ export async function hydratePosts({
       }
       payload = (await response.json()) as XPostsResponse;
       if (payload.data !== undefined && !Array.isArray(payload.data)) throw new Error('unexpected X response');
-    } catch (error) {
-      const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
-      const retryable = error instanceof XRequestError && (error.status === 429 || error.status >= 500);
-      const retry = retryable
-        ? { retryAt: error.retryAt > Date.now() ? error.retryAt : Date.now() + FALLBACK_RETRY_COOLDOWN_MS } : {};
-      return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label, ...retry };
-    }
-    const found = new Set<string>();
-    for (const post of mapPosts(payload)) {
-      found.add(post.postId);
-      rows.push({
+      if (payload.errors !== undefined && !Array.isArray(payload.errors)) throw new Error('unexpected X response');
+      mapped = mapPosts(payload).map((post) => ({
         postId: post.postId,
         authorId: post.authorId,
         authorUsername: post.authorUsername,
@@ -71,8 +68,23 @@ export async function hydratePosts({
         entities: post.entities,
         metrics: post.metrics,
         hashtags: post.hashtags,
-        source: 'x_api',
-      });
+        source: 'x_api' as const,
+      }));
+    } catch (error) {
+      missing.length = missingBefore;
+      deferred.length = deferredBefore;
+      ambiguous.length = ambiguousBefore;
+      const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
+      const retryable = error instanceof XRequestError && (error.status === 429 || error.status >= 500);
+      const retry = retryable
+        ? { retryAt: error.retryAt > Date.now() ? error.retryAt : Date.now() + FALLBACK_RETRY_COOLDOWN_MS } : {};
+      return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label, ...retry };
+    }
+    const batchRowsStart = rows.length;
+    const found = new Set<string>();
+    for (const post of mapped) {
+      found.add(post.postId);
+      rows.push(post);
     }
     const reported = new Map<string, boolean>();
     for (const entry of payload.errors ?? []) {
@@ -87,6 +99,7 @@ export async function hydratePosts({
       else if (reported.has(postId)) deferred.push(postId);
       else ambiguous.push(postId);
     }
+    if (onBatch) await onBatch(rows.slice(batchRowsStart));
   }
   return { rows, missing, deferred, ambiguous, remaining: [] };
 }
