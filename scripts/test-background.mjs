@@ -33,7 +33,7 @@ const options = {
         return MFResponse.json({ access_token: 'inert-refreshed', refresh_token: 'inert-rotated', expires_in: 7200 });
       }
       if (url.pathname.endsWith('/bookmarks')) calls++;
-      if (failure && url.pathname.endsWith('/bookmarks')) return MFResponse.json({}, { status: failure, headers: { 'Retry-After': "900" } });
+      if (failure && url.pathname.endsWith('/bookmarks')) return MFResponse.json({}, { status: failure, headers: { 'Retry-After': '900' } });
       assert.equal(url.pathname, '/2/users/fixture-owner/bookmarks');
       const offset = Number(url.searchParams.get('pagination_token') ?? 0);
       const size = Number(url.searchParams.get('max_results'));
