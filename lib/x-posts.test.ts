@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { HYDRATE_BATCH, hydratePosts } from './x-posts.ts';
+import { FALLBACK_RETRY_COOLDOWN_MS, HYDRATE_BATCH, hydratePosts } from './x-posts.ts';
 
 function payload(ids: string[], missing: string[] = []) {
   return {
@@ -94,5 +94,14 @@ describe('hydratePosts', () => {
     assert.deepEqual(result.ambiguous, ['4']);
     assert.deepEqual(result.rows.map((row) => row.postId), ['5']);
     assert.deepEqual(result.remaining, []);
+  });
+
+  it('uses a bounded fallback cooldown when a 429 has no future retry time', async () => {
+    const fetchImpl = (async () => new Response('{}', { status: 429 })) as unknown as typeof fetch;
+    const before = Date.now();
+    const result = await hydratePosts({ accessToken: 'token', postIds: ['1'], fetchImpl });
+    assert.equal(result.error, 'x_429');
+    assert.ok(result.retryAt && result.retryAt >= before + FALLBACK_RETRY_COOLDOWN_MS);
+    assert.ok(result.retryAt! <= Date.now() + FALLBACK_RETRY_COOLDOWN_MS);
   });
 });

@@ -196,6 +196,56 @@ function authorQuality(row: ImportRow) {
   return row.authorId.startsWith('handle:') ? 2 : 1;
 }
 
+const ENTITY_MERGE_KEYS: Record<string, string> = { urls: 'expanded_url', mentions: 'username', hashtags: 'tag', cashtags: 'tag' };
+
+function entityKey(kind: string, item: unknown) {
+  if (!item || typeof item !== 'object') return undefined;
+  const entity = item as Record<string, unknown>;
+  const key = entity[ENTITY_MERGE_KEYS[kind]] || (kind === 'urls' ? entity.url : undefined);
+  return typeof key === 'string' && key ? key : undefined;
+}
+
+function populatedField(value: unknown) {
+  return value !== undefined && value !== null && value !== '';
+}
+
+function mergeEntityEntry(preferred: unknown, other: unknown) {
+  if (!preferred || typeof preferred !== 'object' || !other || typeof other !== 'object') return preferred;
+  const merged: Record<string, unknown> = { ...(other as Record<string, unknown>), ...(preferred as Record<string, unknown>) };
+  for (const [field, value] of Object.entries(other as Record<string, unknown>)) {
+    if (!populatedField(merged[field]) && populatedField(value)) merged[field] = value;
+  }
+  return merged;
+}
+
+export function mergeEntities(preferred: Record<string, unknown>, other: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...other, ...preferred };
+  for (const kind of Object.keys(ENTITY_MERGE_KEYS)) {
+    const first = preferred[kind];
+    const second = other[kind];
+    if (!Array.isArray(first) && !Array.isArray(second)) continue;
+    const items: unknown[] = Array.isArray(first) ? [...first] : [];
+    const indexByKey = new Map<string, number>();
+    items.forEach((item, index) => {
+      const key = entityKey(kind, item);
+      if (key && !indexByKey.has(key)) indexByKey.set(key, index);
+    });
+    for (const item of Array.isArray(second) ? second : []) {
+      const key = entityKey(kind, item);
+      if (key && indexByKey.has(key)) {
+        const index = indexByKey.get(key)!;
+        items[index] = mergeEntityEntry(items[index], item);
+        continue;
+      }
+      if (!key && items.some((existing) => JSON.stringify(existing) === JSON.stringify(item))) continue;
+      items.push(item);
+      if (key) indexByKey.set(key, items.length - 1);
+    }
+    if (items.length) merged[kind] = items;
+    else delete merged[kind];
+  }
+  return merged;
+}
 function mergeRows(existing: ImportRow, incoming: ImportRow): ImportRow {
   const [base, other] = prefersIncoming(existing, incoming) ? [incoming, existing] : [existing, incoming];
   const author = authorQuality(other) > authorQuality(base) ? other : base;
@@ -214,7 +264,7 @@ function mergeRows(existing: ImportRow, incoming: ImportRow): ImportRow {
     text: other.text.length > base.text.length ? other.text : base.text,
     createdAt: base.createdAt ?? other.createdAt,
     language: base.language ?? other.language,
-    entities: longerJson(base.entities, other.entities),
+    entities: mergeEntities(base.entities, other.entities),
     metrics: longerJson(base.metrics, other.metrics),
     hashtags: [...new Set([...base.hashtags, ...other.hashtags])],
     bookmarkedAt: base.bookmarkedAt ?? other.bookmarkedAt,

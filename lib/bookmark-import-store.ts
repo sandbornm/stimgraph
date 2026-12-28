@@ -92,26 +92,41 @@ const STORED_ONLY_ENTITIES = ENTITY_LISTS.map(([kind, field]) =>
   missingEntityEntries('bookmarks.entities_json', 'excluded.entities_json', kind, field));
 const HAS_STORED_ONLY_ENTITIES = `(${STORED_ONLY_ENTITIES.map((sql) => `EXISTS (${sql})`).join(' OR ')})`;
 
+function mergedEntityEntries(kind: string, field: string) {
+  const key = (alias: string) => kind === 'urls'
+    ? `COALESCE(NULLIF(json_extract(${alias}.value, '$.expanded_url'), ''), json_extract(${alias}.value, '$.url'))`
+    : `json_extract(${alias}.value, '$.${field}')`;
+  const match = `(SELECT stored.value FROM json_each(bookmarks.entities_json, '$.${kind}') stored
+      WHERE stored.type = 'object' AND ${key('stored')} = ${key('entry')} LIMIT 1)`;
+  return `SELECT CASE WHEN ${match} IS NULL THEN entry.value ELSE json_patch(${match}, entry.value) END AS value
+    FROM json_each(excluded.entities_json, '$.${kind}') entry WHERE entry.type = 'object'`;
+}
+
 function updateEntities(sync = false) {
   const replace = sync ? '1' : atLeastAsLong('entities_json');
-  const patches = ENTITY_LISTS.map(([kind], index) => `SELECT '${kind}' AS kind, json_group_array(json(value)) AS entries FROM (
-      SELECT value FROM json_each(excluded.entities_json, '$.${kind}') WHERE type = 'object'
+  const patches = ENTITY_LISTS.map(([kind, field], index) => `SELECT '${kind}' AS kind, json_group_array(json(value)) AS entries FROM (
+      ${mergedEntityEntries(kind, field)}
       UNION ALL
       ${STORED_ONLY_ENTITIES[index]}
-    ) HAVING EXISTS (${STORED_ONLY_ENTITIES[index]})`);
-  return `entities_json = CASE WHEN ${ENTITIES_IMPORTED}
-        THEN json_patch(excluded.entities_json, (SELECT json_group_object(kind, json(entries)) FROM (${patches.join(' UNION ALL ')})))
+    ) HAVING COUNT(*) > 0`);
+  const merged = `(SELECT json_patch(json_patch(bookmarks.entities_json, excluded.entities_json),
+      (SELECT json_group_object(kind, json(entries)) FROM (${patches.join(' UNION ALL ')}))))`;
+  return `entities_json = CASE WHEN ${ENTITIES_IMPORTED} THEN ${merged}
         WHEN ${replace} THEN excluded.entities_json ELSE bookmarks.entities_json END,
       entities_imported = CASE WHEN ${ENTITIES_IMPORTED} AND ${HAS_STORED_ONLY_ENTITIES} THEN 1
         WHEN ${ENTITIES_IMPORTED} OR ${replace} THEN excluded.entities_imported ELSE bookmarks.entities_imported END`;
 }
-
 const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('bookmarks.author_id')}
   OR length(excluded.text) > length(bookmarks.text)
   OR length(excluded.entities_json) > length(bookmarks.entities_json)
   OR (${ENTITIES_IMPORTED} AND (${ENTITY_LISTS.map(([kind, field]) =>
     `EXISTS (${missingEntityEntries('excluded.entities_json', 'bookmarks.entities_json', kind, field)})`).join(' OR ')}))
-  OR length(excluded.metrics_json) > length(bookmarks.metrics_json)`;
+  OR length(excluded.metrics_json) > length(bookmarks.metrics_json)
+  OR (excluded.author_id = bookmarks.author_id AND (
+    (trim(bookmarks.author_username) IN ('', 'unknown') AND trim(excluded.author_username) NOT IN ('', 'unknown'))
+    OR (trim(bookmarks.author_name) IN ('', 'Unknown author') AND trim(excluded.author_name) NOT IN ('', 'Unknown author'))
+    OR (bookmarks.created_at IS NULL AND excluded.created_at IS NOT NULL)
+    OR (bookmarks.language IS NULL AND excluded.language IS NOT NULL)))`;
 
 function atLeastAsLong(column: string) {
   return `(length(excluded.${column}) >= length(bookmarks.${column}))`;
@@ -270,9 +285,11 @@ export async function applyImportRows(d1: D1Database, input: {
       const current = existing.get(row.postId);
       const writes = current === undefined || RANK_ORDER[row.source] > RANK_ORDER[current]
         || (current === row.source && await d1.prepare(`SELECT 1
-          FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json) AS excluded, bookmarks
+          FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json,
+            ? AS author_username, ? AS author_name, ? AS created_at, ? AS language) AS excluded, bookmarks
           WHERE bookmarks.owner_id = ? AND bookmarks.post_id = ? AND (${IMPROVES})`)
-          .bind(row.authorId, row.text, JSON.stringify(row.entities), JSON.stringify(row.metrics), input.ownerId, row.postId).first());
+          .bind(row.authorId, row.text, JSON.stringify(row.entities), JSON.stringify(row.metrics),
+            row.authorUsername, row.authorName, row.createdAt ?? null, row.language ?? null, input.ownerId, row.postId).first());
       const fill = current === 'x_api' && row.source !== 'x_api' ? await fillApiRow(d1, input.ownerId, row) : null;
       if (current === undefined) chunkCounts.inserted += 1;
       else if (writes || fill) chunkCounts.upgraded += 1;

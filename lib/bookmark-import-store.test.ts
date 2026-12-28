@@ -364,4 +364,27 @@ describe('bookmark import storage', () => {
     await resolvePendingHydration(d1, { ownerId: 'gone', hydrated: [], unavailable: ['1', '2'], now: NOW });
     assert.deepEqual(await selectHydrationIds(d1, 'gone', ['1', '2', '3', '4'], 10, NOW + 1), ['3', '4']);
   });
+
+  it('keeps unwound links when a later sync returns the same expanded url without them', async () => {
+    const ownerId = 'unwound';
+    await live(ownerId);
+    const imported = row('40', { entities: { urls: [{ expanded_url: 'https://example.com/a', unwound_url: 'https://example.com/final' }] } });
+    await run(ownerId, 'unwound-1', [imported]);
+    await d1.batch(syncUpsertStatements(d1, ownerId, row('40', { source: 'x_api', entities: { urls: [{ expanded_url: 'https://example.com/a', url: 'https://t.co/a' }] } }), NOW + 1));
+    const saved = JSON.parse(String((await stored(ownerId, '40'))?.entities_json));
+    assert.equal(saved.urls[0].unwound_url, 'https://example.com/final');
+    assert.equal(saved.urls[0].url, 'https://t.co/a');
+  });
+
+  it('fills a missing author username when a later capture of the same author supplies it', async () => {
+    const ownerId = 'author-fill';
+    await live(ownerId);
+    const sparse = row('41', { source: 'capture', authorId: '55', authorUsername: 'unknown', authorName: 'Unknown author' });
+    await run(ownerId, 'author-fill-1', [sparse]);
+    const named = row('41', { source: 'capture', authorId: '55', authorUsername: 'ada', authorName: 'Ada', createdAt: '2024-02-02T00:00:00.000Z', language: 'en' });
+    const second = await run(ownerId, 'author-fill-2', [named]);
+    assert.equal(second.upgraded, 1);
+    const saved = await stored(ownerId, '41');
+    assert.deepEqual([saved?.author_username, saved?.author_name, saved?.created_at, saved?.language], ['ada', 'Ada', named.createdAt, 'en']);
+  });
 });

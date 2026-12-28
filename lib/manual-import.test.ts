@@ -246,3 +246,14 @@ describe('url and id lists', () => {
     assert.equal(postIdFromString('https://x.com/ada/status/1234567890123456789')?.postId, '1234567890123456789');
   });
 });
+
+  it('unions entity links from duplicate captures in either upload order', () => {
+    const left = { id: '30', text: 'saved', author_id: '99', entities: { urls: [{ expanded_url: 'https://example.com/left' }] } };
+    const right = { id: '30', text: 'saved', author_id: '99', entities: { urls: [{ expanded_url: 'https://example.com/right', unwound_url: 'https://example.com/right-final' }] } };
+    for (const input of [[left, right], [right, left]]) {
+      const parsed = parseImportPayload(JSON.stringify(input));
+      const urls = (parsed.rows[0].entities.urls as { expanded_url: string; unwound_url?: string }[]);
+      assert.deepEqual(urls.map((entry) => entry.expanded_url).sort(), ['https://example.com/left', 'https://example.com/right']);
+      assert.equal(urls.find((entry) => entry.expanded_url === 'https://example.com/right')?.unwound_url, 'https://example.com/right-final');
+    }
+  });

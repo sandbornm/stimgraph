@@ -3,6 +3,7 @@ import { mapPosts, type XPostsResponse } from './x-post-map.ts';
 import type { ImportRow } from './manual-import.ts';
 
 export const HYDRATE_BATCH = 100;
+export const FALLBACK_RETRY_COOLDOWN_MS = 60_000;
 
 export type HydrationResult = {
   rows: ImportRow[];
@@ -49,8 +50,9 @@ export async function hydratePosts({
       payload = (await response.json()) as XPostsResponse;
     } catch (error) {
       const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
-      const retry = error instanceof XRequestError && (error.status === 429 || error.status >= 500) && error.retryAt
-        ? { retryAt: error.retryAt } : {};
+      const retryable = error instanceof XRequestError && (error.status === 429 || error.status >= 500);
+      const retry = retryable
+        ? { retryAt: error.retryAt > Date.now() ? error.retryAt : Date.now() + FALLBACK_RETRY_COOLDOWN_MS } : {};
       return { rows, missing, deferred, ambiguous, remaining: postIds.slice(index), error: label, ...retry };
     }
     const found = new Set<string>();
