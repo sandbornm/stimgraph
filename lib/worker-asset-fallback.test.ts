@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -44,7 +44,7 @@ test('the built Worker serves ASSETS hits and falls back to Vinext when ASSETS.f
     mkdirSync(assets, { recursive: true });
     writeFileSync(join(assets, 'binding.css'), 'binding-body');
 
-    mf = new Miniflare({
+    mf = new Miniflare(convertV4MiniflareOptions({
       host: '127.0.0.1',
       port: 0,
       workers: [{
@@ -59,7 +59,7 @@ test('the built Worker serves ASSETS hits and falls back to Vinext when ASSETS.f
           routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true },
         },
       }],
-    });
+    }));
 
     const hit = await mf.dispatchFetch('http://127.0.0.1/_next/static/binding.css');
     assert.equal(hit.status, 200, 'an asset present in the ASSETS directory should be served');

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
-import { Miniflare, Log, LogLevel } from 'miniflare';
+import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from 'miniflare';
 import { builtWorkerOptions } from './worker-options.mjs';
 
 const options = builtWorkerOptions(process.cwd());
@@ -19,7 +19,7 @@ for (const workerModule of options.modules) {
 }
 assert.ok(statSync(options.assets.directory).isDirectory(), 'built assets directory is missing: ' + options.assets.directory);
 
-const mf = new Miniflare({
+const mf = new Miniflare(convertV4MiniflareOptions({
   host: '127.0.0.1',
   port: 0,
   log: new Log(LogLevel.ERROR),
@@ -28,7 +28,7 @@ const mf = new Miniflare({
     ...options,
     bindings: { STIMGRAPH_DEMO_ONLY: 'true', NEXT_PUBLIC_SITE_URL: 'https://stimgraph.momnt.dev' },
   }],
-});
+}));
 try {
   await mf.ready;
   const response = await mf.dispatchFetch('https://stimgraph.momnt.dev/');
@@ -60,7 +60,7 @@ try {
     assert.equal(assetResponse.headers.get('x-content-type-options'), 'nosniff', 'demo asset response should carry the demo security headers: ' + asset);
     assert.equal(assetResponse.headers.get('x-frame-options'), 'DENY', 'demo asset response should carry the demo security headers: ' + asset);
   }
-  const tailnetServer = new Miniflare({
+  const tailnetServer = new Miniflare(convertV4MiniflareOptions({
     host: '127.0.0.1',
     port: 0,
     log: new Log(LogLevel.ERROR),
@@ -73,7 +73,7 @@ try {
         STIMGRAPH_TAILNET_LOGIN: 'owner@example.invalid',
       },
     }],
-  });
+  }));
   try {
     const tailnetAsset = new URL(referenced[0], 'https://stimgraph.example.ts.net/').href;
     const authorized = await tailnetServer.dispatchFetch(tailnetAsset, { headers: { 'Tailscale-User-Login': 'owner@example.invalid' } });
