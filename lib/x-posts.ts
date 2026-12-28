@@ -48,6 +48,7 @@ export async function hydratePosts({
         throw new XRequestError(response.status, retryAt > now ? retryAt : 0);
       }
       payload = (await response.json()) as XPostsResponse;
+      if (payload.data !== undefined && !Array.isArray(payload.data)) throw new Error('unexpected X response');
     } catch (error) {
       const label = error instanceof XRequestError ? `x_${error.status}` : 'network_error';
       const retryable = error instanceof XRequestError && (error.status === 429 || error.status >= 500);

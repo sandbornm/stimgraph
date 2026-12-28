@@ -243,6 +243,9 @@ try {
   assert.equal(db.prepare("SELECT status FROM import_pending WHERE post_id = '998002'").get().status, 'pending');
   assert.equal(lookups().length, beforeRefreshFailure);
 
+  assert.ok(db.prepare('SELECT retry_at FROM import_hydration_cooldowns WHERE owner_id = ?').get('fixture-owner').retry_at > Date.now());
+  db.prepare('UPDATE import_hydration_cooldowns SET retry_at = 0').run();
+
   writeFileSync(scenario, JSON.stringify({ count: 125, lookupLog, lookupFailure: 429 }));
   const limited = await importPost('', '998003', withSession);
   assert.equal(limited.status, 200);

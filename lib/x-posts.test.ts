@@ -104,4 +104,12 @@ describe('hydratePosts', () => {
     assert.ok(result.retryAt && result.retryAt >= before + FALLBACK_RETRY_COOLDOWN_MS);
     assert.ok(result.retryAt! <= Date.now() + FALLBACK_RETRY_COOLDOWN_MS);
   });
+
+  it('treats an unexpected success body as a hydration error instead of throwing', async () => {
+    const fetchImpl = (async () => Response.json({ data: {} })) as unknown as typeof fetch;
+    const result = await hydratePosts({ accessToken: 'token', postIds: ['1'], fetchImpl });
+    assert.equal(result.error, 'network_error');
+    assert.deepEqual(result.remaining, ['1']);
+    assert.deepEqual(result.rows, []);
+  });
 });

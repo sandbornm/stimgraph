@@ -428,7 +428,9 @@ export function parseImportPayload(raw: string): ParsedImport {
     collect(list, 'archive', { users: usersFrom(root), fallbackSource: 'archive' }, result);
     return result;
   }
-  if (text.startsWith('[') || text.startsWith('{')) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const ndjson = lines.length > 1 && lines.some((line) => line.startsWith('{') || line.startsWith('['));
+  if (text.startsWith('[') || text.startsWith('{') || ndjson) {
     let root: Json | undefined;
     try {
       root = parseJsonLossless(text);
@@ -436,7 +438,7 @@ export function parseImportPayload(raw: string): ParsedImport {
       root = undefined;
     }
     if (root !== undefined) return fromCapture(listFrom(root), usersFrom(root));
-    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
     const items: Json[] = [];
     const result = emptyResult('capture');
     for (const [index, line] of lines.entries()) {

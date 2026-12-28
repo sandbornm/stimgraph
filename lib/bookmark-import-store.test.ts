@@ -390,4 +390,20 @@ describe('bookmark import storage', () => {
     const saved = await stored(ownerId, '41');
     assert.deepEqual([saved?.author_username, saved?.author_name, saved?.created_at, saved?.language], ['ada', 'Ada', named.createdAt, 'en']);
   });
+
+  it('lets a lower-ranked archive fill richer fields of a stored capture in either upload order', async () => {
+    const thin = row('51', { source: 'capture', text: 'short', authorId: 'handle:ada', authorUsername: 'ada' });
+    const archive = row('51', { source: 'archive', text: 'The full archived text of this saved post', authorId: '42', authorUsername: 'ada', authorName: 'Ada' });
+    await live('lower-second');
+    await run('lower-second', 'lower-second-1', [thin]);
+    assert.equal((await run('lower-second', 'lower-second-2', [archive])).upgraded, 1);
+    const saved = await stored('lower-second', '51');
+    assert.deepEqual([saved?.text, saved?.author_id, saved?.source], [archive.text, '42', 'capture']);
+
+    await live('lower-first');
+    await run('lower-first', 'lower-first-1', [archive]);
+    await run('lower-first', 'lower-first-2', [thin]);
+    const other = await stored('lower-first', '51');
+    assert.deepEqual([other?.text, other?.author_id, other?.source], [archive.text, '42', 'capture']);
+  });
 });

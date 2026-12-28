@@ -284,6 +284,15 @@ async function fillApiRow(d1: D1Database, ownerId: string, row: ImportRow) {
     .bind(text, Number(text !== null), entities, Number(entities !== null), metrics, row.bookmarkedAt ?? null, ownerId, row.postId);
 }
 
+async function improvesStored(d1: D1Database, ownerId: string, row: ImportRow) {
+  return Boolean(await d1.prepare(`SELECT 1
+    FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json,
+      ? AS author_username, ? AS author_name, ? AS created_at, ? AS language) AS excluded, bookmarks
+    WHERE bookmarks.owner_id = ? AND bookmarks.post_id = ? AND (${IMPROVES})`)
+    .bind(row.authorId, row.text, JSON.stringify(row.entities), JSON.stringify(row.metrics),
+      row.authorUsername, row.authorName, row.createdAt ?? null, row.language ?? null, ownerId, row.postId).first());
+}
+
 export async function applyImportRows(d1: D1Database, input: {
   ownerId: string; runId: string; rows: ImportRow[]; startIndex?: number; now: number; trackCursor?: boolean;
 }): Promise<ImportCounts & { processed: number }> {
@@ -297,6 +306,7 @@ export async function applyImportRows(d1: D1Database, input: {
     for (const row of chunk) {
       const current = existing.get(row.postId);
       const writes = current === undefined || RANK_ORDER[row.source] > RANK_ORDER[current]
+        || (current !== 'x_api' && current !== row.source && RANK_ORDER[row.source] < RANK_ORDER[current] && await improvesStored(d1, input.ownerId, row))
         || (current === row.source && await d1.prepare(`SELECT 1
           FROM (SELECT ? AS author_id, ? AS text, ? AS entities_json, ? AS metrics_json,
             ? AS author_username, ? AS author_name, ? AS created_at, ? AS language) AS excluded, bookmarks
@@ -352,10 +362,9 @@ function upsertStatement(d1: D1Database, ownerId: string, row: ImportRow, now: n
       ${updateEntities()},
       metrics_json = CASE WHEN ${atLeastAsLong('metrics_json')} THEN excluded.metrics_json ELSE bookmarks.metrics_json END,
       synced_at = excluded.synced_at,
-      source = excluded.source,
+      source = CASE WHEN ${rankSql('excluded.source')} >= ${rankSql('bookmarks.source')} THEN excluded.source ELSE bookmarks.source END,
       bookmarked_at = COALESCE(bookmarks.bookmarked_at, excluded.bookmarked_at)
-    WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')}
-      OR (${rankSql('excluded.source')} = ${rankSql('bookmarks.source')} AND (${IMPROVES}))`).bind(
+    WHERE ${rankSql('excluded.source')} > ${rankSql('bookmarks.source')} OR (${IMPROVES})`).bind(
     ownerId, row.postId, row.authorId, row.authorUsername, row.authorName, row.authorProfileImageUrl ?? null, row.text,
     row.createdAt ?? null, row.language ?? null, JSON.stringify(row.entities), JSON.stringify(row.metrics), now,
     row.source, now, imported, imported, row.bookmarkedAt ?? null, ownerId, row.postId,

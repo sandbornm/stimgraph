@@ -257,3 +257,9 @@ describe('url and id lists', () => {
       assert.equal(urls.find((entry) => entry.expanded_url === 'https://example.com/right')?.unwound_url, 'https://example.com/right-final');
     }
   });
+
+it('recovers later NDJSON captures when the first line is malformed and does not start with a brace', () => {
+  const parsed = parseImportPayload('broken' + String.fromCharCode(10) + JSON.stringify({ id: '61', text: 'saved', author_id: '9', username: 'ada' }));
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].postId, '61');
+});
