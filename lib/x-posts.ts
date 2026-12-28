@@ -87,8 +87,10 @@ export async function hydratePosts({
       rows.push(post);
     }
     const reported = new Map<string, boolean>();
+    let batchWide = false;
     for (const entry of payload.errors ?? []) {
       const notFound = /resource-not-found/i.test(entry.type ?? '') || /^not found/i.test(entry.title ?? '');
+      if (!entry.resource_id && !entry.value && !notFound) batchWide = true;
       for (const id of [entry.resource_id, entry.value]) {
         if (id) reported.set(id, notFound || reported.get(id) === true);
       }
@@ -97,6 +99,7 @@ export async function hydratePosts({
       if (found.has(postId)) continue;
       if (reported.get(postId)) missing.push(postId);
       else if (reported.has(postId)) deferred.push(postId);
+      else if (batchWide) deferred.push(postId);
       else ambiguous.push(postId);
     }
     if (onBatch) await onBatch(rows.slice(batchRowsStart));

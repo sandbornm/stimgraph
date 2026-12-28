@@ -26,6 +26,7 @@ export type BookmarkImportInput = {
   deferredIds?: string[];
   resumeRunId?: string;
   keepOpen?: boolean;
+  hydratedCount?: number;
 };
 
 export type BookmarkImportOutcome = {
@@ -89,7 +90,7 @@ export async function runImport(d1: D1Database, input: BookmarkImportInput): Pro
     const hydratedIds = hydratedRows.map((row) => row.postId);
     await resolvePendingHydration(d1, { ownerId: input.ownerId, hydrated: hydratedIds, unavailable: input.unavailableIds, ambiguous: input.ambiguousIds, deferred: input.deferredIds, now: Date.now() });
     if (!input.keepOpen) await finishImportRun(d1, { id: runId, ownerId: input.ownerId, status: 'complete',
-      pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: hydratedIds.length, now: Date.now() });
+      pending: await countPendingAmong(d1, input.ownerId, input.queue.map((item) => item.postId)), hydrated: input.hydratedCount ?? hydratedIds.length, now: Date.now() });
     const completed = await loadImportRun(d1, input.ownerId, runId);
     if (!completed) throw new Error('Import run missing after completion');
     const { inserted, upgraded, unchanged, processed, hydrated, skipped } = completed;

@@ -126,7 +126,7 @@ function updateEntities(sync = false) {
   return `entities_json = CASE WHEN ${ENTITIES_IMPORTED} THEN ${merged}
         WHEN ${replace} THEN excluded.entities_json ELSE bookmarks.entities_json END,
       entities_imported = CASE WHEN ${ENTITIES_IMPORTED} AND (${HAS_STORED_ONLY_ENTITIES}
-          OR ${HAS_RETAINED_ENTITY_FIELDS}) THEN 1
+          OR ${HAS_RETAINED_ENTITY_FIELDS} OR EXISTS (SELECT 1 FROM json_each(bookmarks.entities_json) kept WHERE kept.key NOT IN ('urls', 'mentions', 'hashtags', 'cashtags') AND (json_type(excluded.entities_json, '$.' || kept.key) IS NULL OR json_type(excluded.entities_json, '$.' || kept.key) = 'null'))) THEN 1
         WHEN ${ENTITIES_IMPORTED} OR ${replace} THEN excluded.entities_imported ELSE bookmarks.entities_imported END`;
 }
 const IMPROVES = `${authorRankSql('excluded.author_id')} > ${authorRankSql('bookmarks.author_id')}

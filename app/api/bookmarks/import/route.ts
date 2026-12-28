@@ -130,7 +130,8 @@ export async function POST(request: NextRequest) {
     const result = await runBookmarkImport({
       ...importBase,
       resumeRunId: saved?.runId ?? importBase.resumeRunId,
-      hydratedRows: hydration.rows,
+      hydratedRows: saved ? [] : hydration.rows,
+      hydratedCount: saved ? hydration.rows.length : undefined,
       unavailableIds: hydration.missing,
       ambiguousIds: hydration.ambiguous,
       deferredIds: hydration.deferred,
