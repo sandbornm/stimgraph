@@ -312,7 +312,7 @@ test('the no-comments rule does not run on CSS files', async () => {
 });
 
 test('source files do not use unscoped eslint-disable directives or disable local/no-comments', () => {
-  const skip = new Set(['node_modules', 'dist', 'out', 'build', '.next', '.git', '.wrangler']);
+  const skip = new Set(['node_modules', 'dist', 'out', 'build', '.next', '.git', '.wrangler', '.cloudflare']);
   const files = [];
   function walk(dir) {
     for (const name of readdirSync(dir)) {
