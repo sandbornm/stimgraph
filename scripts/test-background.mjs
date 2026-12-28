@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Miniflare, Response as MFResponse, Log, LogLevel } from 'miniflare';
+import { Miniflare, Response as MFResponse, Log, LogLevel, convertV4MiniflareOptions } from 'miniflare';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -46,7 +46,7 @@ const options = {
     },
   }], d1Persist: resolve(state, 'd1'),
 };
-let mf = new Miniflare(options);
+let mf = new Miniflare(convertV4MiniflareOptions(options));
 async function seal(expiresAt) {
   const material = new TextEncoder().encode('stimgraph:x-session:v1:stimgraph-inert-test-secret');
   const digest = await webcrypto.subtle.digest('SHA-256', material);
@@ -84,7 +84,7 @@ try {
   assert.equal(calls, 5, 'No extra X reads before next poll');
   await db.prepare('UPDATE bookmark_sync_state SET next_poll_at = 0').run();
   await mf.dispose();
-  mf = new Miniflare(options);
+  mf = new Miniflare(convertV4MiniflareOptions(options));
   await mf.ready;
   db = await mf.getD1Database('DB', 'stimgraph');
   worker = await mf.getWorker('stimgraph');

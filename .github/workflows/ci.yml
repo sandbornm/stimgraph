@@ -46,6 +46,19 @@ jobs:
         run: |
           pnpm run build
           pnpm exec wrangler deploy --dry-run --config wrangler.demo.json
+      - name: Install Playwright Chromium for the built Worker browser check
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright"
+          cd "$RUNNER_TEMP/playwright"
+          npm init -y > /dev/null
+          npm install --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Check built Worker bundle and asset paths
+        env:
+          PLAYWRIGHT_FROM: ${{ runner.temp }}/playwright/package.json
+        run: node scripts/check-worker-output.mjs
+      - name: Check local D1 state survives the Cloudflare plugin upgrade
+        run: node scripts/check-d1-upgrade.mjs
 
   minimum-node:
     name: Self-host quick start on minimum Node (22.19)
