@@ -12,8 +12,8 @@ const bad = (m, fix) => { failed = true; console.log(`  FAIL ${m}\n       fix: $
 console.log('stimgraph setup\n');
 
 const [maj, min] = process.versions.node.split('.').map(Number);
-if (maj > 22 || (maj === 22 && min >= 13)) ok(`Node ${process.versions.node} (need >= 22.13)`);
-else bad(`Node ${process.versions.node} is too old (need >= 22.13)`, 'nvm install 22 && nvm use (reads .nvmrc)');
+if (maj > 22 || (maj === 22 && min >= 19)) ok(`Node ${process.versions.node} (need >= 22.19)`);
+else bad(`Node ${process.versions.node} is too old (need >= 22.19)`, 'nvm install 22 && nvm use (reads .nvmrc)');
 
 let pnpm = null;
 try { pnpm = execSync('pnpm --version', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch {}

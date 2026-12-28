@@ -18,7 +18,7 @@
 
 ## Quick Start (Local)
 
-Requires Git and Node.js 22.13+ (Node 24 LTS recommended for always-on SQLite mode) with Corepack:
+Requires Git and Node.js 22.19+ (Node 24 LTS recommended for always-on SQLite mode) with Corepack:
 
 ```sh
 git clone https://github.com/sandbornm/stimgraph.git
@@ -76,7 +76,7 @@ Queries read strictly from your local database—zero X reads, zero tokens, zero
 ```bash
 pnpm dev              # Local Vinext + Miniflare dev server (http://127.0.0.1:3001)
 pnpm run check        # TypeScript + ESLint (incl. no-comments rule) + unit tests
-pnpm run build        # Cloudflare Workers production bundle (dist/)
+pnpm run build        # Cloudflare Workers production bundle (.cloudflare/output/v1/)
 pnpm run build:local  # Next.js production build for always-on Mac service
 pnpm run start:local  # Serve local production build on 127.0.0.1:3001
 ```

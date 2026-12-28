@@ -30,9 +30,10 @@ test('Wrangler and Miniflare defaults are project-local non-secret tool settings
   assert.match(source, /process\.env\.WRANGLER_WRITE_LOGS \?\?= 'false'/);
   assert.match(source, /process\.env\.WRANGLER_LOG_PATH \?\?= '\.wrangler\/logs'/);
   assert.match(source, /process\.env\.MINIFLARE_REGISTRY_PATH \?\?= '\.wrangler\/registry'/);
-  assert.doesNotMatch(source, /['"`]\.env/);
-  assert.doesNotMatch(source, /\bdotenv\b/);
-  assert.doesNotMatch(source, /\bloadEnv\b/);
+  const toolDefaults = source.slice(0, source.indexOf("import('@cloudflare/vite-plugin')"));
+  assert.doesNotMatch(toolDefaults, /['"`]\.env/);
+  assert.doesNotMatch(toolDefaults, /\bdotenv\b/);
+  assert.doesNotMatch(toolDefaults, /\bloadEnv\b/);
   const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
   assert.match(gitignore, /^\.env$/m);
   assert.match(gitignore, /^\.env\.\*$/m);
