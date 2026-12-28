@@ -54,8 +54,8 @@ function hasPreviousRevision() {
 function copyTrackedSource(destination, revision) {
   mkdirSync(destination, { recursive: true });
   const listed = revision
-    ? git(['ls-tree', '-r', '--name-only', revision]).split('\n')
-    : git(['ls-files']).split('\n');
+    ? git(['ls-tree', '-r', '--name-only', '-z', revision]).split('\0')
+    : git(['ls-files', '-z']).split('\0');
   for (const name of listed) {
     if (!name || isSecretEnvPath(name) || name.split('/').includes('.tailnet')) continue;
     const target = join(destination, name);
@@ -300,6 +300,17 @@ async function checkCustomAssetRouting(routing) {
   };
 `, { flag: 'wx' });
   writeFileSync(join(routing, '.env.local'), fixtureEnv + 'ASSETS=local\n', { flag: 'wx' });
+  const fixtureWorker = join(routing, 'worker.ts');
+  const fixtureWorkerSource = readFileSync(fixtureWorker, 'utf8');
+  const responseLine = '    const response = assetResponse ?? await app.fetch(request, env, ctx);';
+  assert.ok(fixtureWorkerSource.includes(responseLine), 'routing fixture worker.ts should contain the asset routing response line');
+  writeFileSync(fixtureWorker, fixtureWorkerSource.replace(responseLine, [
+    "    if (url.pathname === '/__routing-fixture/assets-binding') {",
+    "      const kind = assets === undefined ? 'missing' : typeof assets?.fetch === 'function' ? 'fetcher' : typeof assets;",
+    '      return new Response(kind);',
+    '    }',
+    responseLine,
+  ].join('\n')));
   const routingServer = await startDev(routing, await freePort());
   try {
     const assetResponse = await fetch(routingServer.origin + '/_next/static/' + assetPath, {
@@ -313,6 +324,13 @@ async function checkCustomAssetRouting(routing) {
     assert.equal(await assetResponse.text(), fallbackCss,
       'in dev the static asset comes from the Vinext copy; the built Worker check above covers the ASSETS binding copy');
     await assertOAuthRedirect(routingServer, fixtureRedirectUri, '.env.local should override a configured text binding');
+    const bindingProbe = await fetch(routingServer.origin + '/__routing-fixture/assets-binding', {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(bindingProbe.status, 200, 'the custom dev server should answer the ASSETS binding probe\n' + routingServer.log());
+    assert.equal(await bindingProbe.text(), 'fetcher',
+      'the dev Worker should receive a callable ASSETS binding even though .env.local sets ASSETS=local');
     rmSync(join(staticOutput, assetPath));
     const fallbackResponse = await fetch(routingServer.origin + '/_next/static/' + assetPath, {
       headers: { 'Sec-Fetch-Dest': 'document' },
