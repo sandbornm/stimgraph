@@ -4,6 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
     open-pull-requests-limit: 5
     ignore:
       # @types/node tracks the oldest supported runtime (Node 22, see .nvmrc/engines).
@@ -12,11 +13,17 @@ updates:
         update-types: ['version-update:semver-major']
     groups:
       npm-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
     groups:
       actions:
+        applies-to: version-updates
         patterns: ['*']
+        update-types: [minor, patch]
