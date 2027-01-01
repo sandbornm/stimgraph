@@ -4,6 +4,7 @@ import { ACTIVITY_SCHEMA } from './activity';
 import { visibleBookmarksSql, visibleBookmarkTopicsSql } from './agent-bookmark-queries';
 import { JEV_SCHEMA } from './jev-schema';
 import { withOwnerWork } from '@/lib/owner-work';
+import { ensureImportSchema, existingForSync, hashtagTopicId as topicId, settlePendingStatements, syncUpsertStatements } from '@/lib/bookmark-import-store';
 import { parseCapsule, type GraphCapsule } from '@/lib/capsule';
 import type { FeedProbe } from '@/lib/rss-probe';
 import { hostFromUrl, urlsFromBookmark } from '@/lib/rss-probe';
@@ -229,6 +230,7 @@ export async function ensureSchema() {
   } catch (error) {
     if (!/duplicate column/i.test(String(error))) throw error;
   }
+  await ensureImportSchema(d1);
   initialized = true;
 }
 
@@ -419,24 +421,10 @@ export async function ownerIsLive(ownerId: string) {
   return liveOwner(ownerDeletionDb(), ownerId);
 }
 
-function topicId(label: string) {
-  return label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 72);
-}
-
 async function existingBookmarkIds(ownerId: string, postIds: string[]) {
-  if (postIds.length === 0) return new Set<string>();
+  if (postIds.length === 0) return { found: new Set<string>(), needsObservation: new Set<string>() };
   await ensureSchema();
-  const d1 = getD1();
-  const found = new Set<string>();
-  for (let index = 0; index < postIds.length; index += 80) {
-    const slice = postIds.slice(index, index + 80);
-    const placeholders = slice.map(() => '?').join(',');
-    const result = await d1.prepare(
-      `SELECT post_id FROM bookmarks WHERE owner_id = ? AND post_id IN (${placeholders})`,
-    ).bind(ownerId, ...slice).all<{ post_id: string }>();
-    for (const row of result.results) found.add(row.post_id);
-  }
-  return found;
+  return existingForSync(getD1(), ownerId, postIds);
 }
 
 export async function storeBookmarks({
@@ -453,8 +441,10 @@ export async function storeBookmarks({
   await ensureSchema();
   const d1 = getD1();
   const now = Date.now();
-  const already = await existingBookmarkIds(owner.id, bookmarks.map((bookmark) => bookmark.postId));
-  const insertedIds = bookmarks.filter((bookmark) => !already.has(bookmark.postId)).map((bookmark) => bookmark.postId);
+  const existing = await existingBookmarkIds(owner.id, bookmarks.map((bookmark) => bookmark.postId));
+  const insertedIds = bookmarks
+    .filter((bookmark) => !existing.found.has(bookmark.postId) || existing.needsObservation.has(bookmark.postId))
+    .map((bookmark) => bookmark.postId);
   if (skipUnchanged && insertedIds.length === 0) {
     return { stored: bookmarks.length, inserted: 0, insertedIds };
   }
@@ -471,42 +461,8 @@ export async function storeBookmarks({
   const batchEnds: number[] = [];
 
   for (const bookmark of bookmarks) {
-    statements.push(
-      d1.prepare(`INSERT INTO bookmarks (
-        owner_id, post_id, author_id, author_username, author_name,
-        author_profile_image_url, text, created_at, language,
-        entities_json, metrics_json, synced_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(owner_id, post_id) DO UPDATE SET
-        author_id = excluded.author_id,
-        author_username = excluded.author_username,
-        author_name = excluded.author_name,
-        author_profile_image_url = excluded.author_profile_image_url,
-        text = excluded.text,
-        created_at = excluded.created_at,
-        language = excluded.language,
-        entities_json = excluded.entities_json,
-        metrics_json = excluded.metrics_json,
-        synced_at = excluded.synced_at`)
-        .bind(
-          owner.id,
-          bookmark.postId,
-          bookmark.authorId,
-          bookmark.authorUsername,
-          bookmark.authorName,
-          bookmark.authorProfileImageUrl ?? null,
-          bookmark.text,
-          bookmark.createdAt ?? null,
-          bookmark.language ?? null,
-          JSON.stringify(bookmark.entities),
-          JSON.stringify(bookmark.metrics),
-          now,
-        ),
-    );
-
-    statements.push(d1.prepare(`INSERT OR IGNORE INTO bookmark_observations
-      (owner_id, post_id, observed_at) VALUES (?, ?, ?)`)
-      .bind(owner.id, bookmark.postId, now));
+    statements.push(...syncUpsertStatements(d1, owner.id, bookmark, now));
+    statements.push(...settlePendingStatements(d1, owner.id, bookmark.postId));
 
     for (const hashtag of bookmark.hashtags) {
       const id = topicId(hashtag);
@@ -824,7 +780,7 @@ export async function loadScoutContext(ownerId: string) {
 
 export async function storeScouts(ownerId: string, finds: StoredScout[]) {
   await ensureSchema();
-  const alreadySaved = await existingBookmarkIds(ownerId, finds.map((find) => find.postId));
+  const alreadySaved = (await existingBookmarkIds(ownerId, finds.map((find) => find.postId))).found;
   const uniqueFinds = finds.filter((find) => !alreadySaved.has(find.postId));
   const d1 = getD1();
   const now = Date.now();

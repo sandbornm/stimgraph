@@ -1,32 +1,6 @@
 import type { StoredBookmark } from '@/db/storage';
 import { XRequestError, retryTime } from './x-errors';
-
-type XPost = {
-  id: string;
-  text: string;
-  author_id?: string;
-  created_at?: string;
-  lang?: string;
-  entities?: {
-    hashtags?: Array<{ tag: string }>;
-    mentions?: Array<{ username: string; id?: string }>;
-    urls?: Array<{ expanded_url?: string; unwound_url?: string; display_url?: string }>;
-  };
-  public_metrics?: Record<string, number>;
-};
-
-type XUser = {
-  id: string;
-  username: string;
-  name: string;
-  profile_image_url?: string;
-};
-
-type XBookmarksResponse = {
-  data?: XPost[];
-  includes?: { users?: XUser[] };
-  meta?: { next_token?: string; result_count?: number };
-};
+import { mapPosts, type XPostsResponse } from './x-post-map';
 
 export type BookmarkPage = {
   bookmarks: StoredBookmark[];
@@ -35,26 +9,6 @@ export type BookmarkPage = {
   hasMore: boolean;
   nextToken?: string;
 };
-
-function mapPosts(payload: XBookmarksResponse): StoredBookmark[] {
-  const users = new Map((payload.includes?.users ?? []).map((user) => [user.id, user]));
-  return (payload.data ?? []).map((post) => {
-    const author = users.get(post.author_id ?? '');
-    return {
-      postId: post.id,
-      authorId: author?.id ?? post.author_id ?? 'unknown',
-      authorUsername: author?.username ?? 'unknown',
-      authorName: author?.name ?? 'Unknown author',
-      authorProfileImageUrl: author?.profile_image_url,
-      text: post.text,
-      createdAt: post.created_at,
-      language: post.lang,
-      entities: post.entities ?? {},
-      metrics: post.public_metrics ?? {},
-      hashtags: [...new Set((post.entities?.hashtags ?? []).map((item) => item.tag.trim()).filter(Boolean))],
-    };
-  });
-}
 
 export async function* iterateXBookmarks({
   accessToken,
@@ -90,7 +44,7 @@ export async function* iterateXBookmarks({
       throw new XRequestError(response.status, retryTime(response));
     }
 
-    const payload = (await response.json()) as XBookmarksResponse;
+    const payload = (await response.json()) as XPostsResponse;
     const bookmarks = mapPosts(payload);
     fetched += bookmarks.length;
     page += 1;
